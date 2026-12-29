@@ -2,7 +2,7 @@
 // Стратегия network-first: онлайн всегда свежая сборка, офлайн — ответ из кэша.
 "use strict";
 
-const CACHE = "frostline09-v2";
+const CACHE = "frostline09-v3";
 const CORE = [
   "./",
   "./index.html",
