@@ -1,0 +1,10 @@
+# Rust / FROSTLINE 09
+/target/
+/local.data
+/dist/
+*.pdb
+*.log
+*.tmp
+.vs/
+.idea/
+.vscode/

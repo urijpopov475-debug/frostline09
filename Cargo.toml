@@ -1,0 +1,19 @@
+[package]
+name = "frostline09"
+version = "0.1.0"
+edition = "2021"
+description = "FROSTLINE 09: LAST EXPRESS — a 2.5D dieselpunk survival train game for desktop, WebAssembly and Android"
+license = "MIT"
+publish = false
+
+[dependencies]
+macroquad = { version = "0.4", default-features = false, features = ["audio"] }
+quad-storage = "0.1"
+nanorand = { version = "0.7", default-features = false, features = ["wyrand"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
