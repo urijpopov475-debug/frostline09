@@ -1,0 +1,26 @@
+name: Save v1.1 installer
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/transfer.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  save:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 52971542899
+          github-token: ${{ github.token }}
+          name: Frostline09-Windows
+          path: dist
+      - run: |
+          file dist/Frostline09_Setup.exe | grep PE32
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -f dist/Frostline09_Setup.exe
+          git commit -m "Include Windows installer from verified v1.1 build"
+          git push origin HEAD:main
