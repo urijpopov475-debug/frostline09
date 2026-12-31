@@ -1,11 +1,9 @@
 ﻿//! Сюжетные события FROSTLINE 09.
 //!
-//! Чистый расширяемый модуль: чтобы добавить новый ивент, достаточно описать
-//! `GameEvent` в таблице `EVENTS` (триггер по дистанции, требования и эффекты
-//! выборов). Модуль не знает о рендере и UI — только о `Run`.
-//!
-//! Состав: 6 плохих испытаний, 5 хороших передышек и 4 новогодних события.
+//! На каждой из 15 отметок выбирается одна из трёх историй.
+//! Для новых рейсов берём по две встречи на сектор. Старые планы остаются в силе.
 
+use nanorand::{Rng, WyRand};
 use crate::state::{upgrade_name, Run, Tone, UpgradeId};
 
 /// Тип события (влияет на цвет и подпись в модалке).
@@ -44,7 +42,6 @@ pub fn tone_of(kind: EventKind) -> Tone {
 }
 
 /// Требование к состоянию состава для выбора.
-#[allow(dead_code)] // Upgrade — задел для будущих ивентов с проверкой модернизации.
 #[derive(Clone, Copy, Debug)]
 pub enum Requirement {
     Parts(f32),
@@ -268,11 +265,10 @@ pub struct GameEvent {
     pub choices: &'static [EventChoice],
 }
 
-/// Таблица всех событий: сгруппированы по типам, внутри групп — по дистанции.
-/// `poll` всегда выбирает ближайшее по маршруту несработавшее событие, поэтому
-/// новые ивенты можно дописывать в любой конец таблицы.
-/// 6 плохих + 5 хороших + 4 новогодних = 15.
-pub static EVENTS: &[GameEvent] = &[
+const SLOTS: usize = 15;
+
+// Первые 15 индексов сохранены для классического рейса и отладочных сцен.
+const BASE: [GameEvent; SLOTS] = [
     // -----------------------------------------------------------------------
     // ПЛОХИЕ (6)
     // -----------------------------------------------------------------------
@@ -859,7 +855,7 @@ pub static EVENTS: &[GameEvent] = &[
         trigger_m: 4080.0,
         kind: EventKind::NewYear,
         title: "ЯЩИК С ПРАЗДНИЧНЫМ ПУНШЕМ НА РЕЛЬСАХ",
-        body: "Прямо на полотне стоит армейский ящик с трафаретом «ПРАЗДНИЧНЫЙ ПУНШ». Судя по маркировке, это новогодний паёк для гарнизона Купола, потерянный при перевозке. Пахнет корицей и спиртом даже сквозь мороз.",
+        body: "Прямо на полотне стоит армейский ящик с трафаретом «ПРАЗДНИЧНЫЙ ПУНШ». Судя по маркировке, это новогодний паёк для гарнизона Купола, потерянный при перевозке. Даже на морозе пахнет корицей и клюквой.",
         choices: &[
             EventChoice {
                 label: "Забрать ящик на борт",
@@ -948,24 +944,72 @@ pub static EVENTS: &[GameEvent] = &[
     },
 ];
 
-/// Проверить, не пора ли запустить событие. Среди всех наступивших, но ещё не
-/// сработавших выбирает ближайшее по маршруту (минимальный `trigger_m`), помечает
-/// его сработавшим и возвращает индекс в `EVENTS`.
+mod variants;
+
+pub static EVENTS: &[GameEvent] = &variants::catalogue();
+
+/// Детерминированный набор на рейс. У каждой отметки три варианта
+/// с шагом SLOTS между ними. Нулевой ключ возвращает исходный маршрут.
+pub fn event_plan(seed: u32) -> Vec<usize> {
+    let mut rng = WyRand::new_seed(u64::from(seed));
+    let mut plan: Vec<_> = (0..SLOTS)
+        .map(|i| {
+            let variant = if seed == 0 { 0 } else { rng.generate_range(0_u32..3) };
+            i + variant as usize * SLOTS
+        })
+        .collect();
+    plan.sort_unstable_by(|&a, &b| EVENTS[a].trigger_m.total_cmp(&EVENTS[b].trigger_m));
+    plan
+}
+
+/// Две встречи на километр, с чередованием типов и без дублей одной отметки.
+pub fn leg_plan(seed: u32) -> Vec<usize> {
+    let mut plan = event_plan(seed);
+    let mut rng = WyRand::new_seed(u64::from(seed) ^ 0xC010_09);
+    for pair in [[0, 1], [2, 7], [3, 4], [10, 11], [13, 14]] {
+        let skip = pair[rng.generate_range(0_u32..2) as usize];
+        plan.retain(|i| i % SLOTS != skip);
+    }
+    plan
+}
+
+/// Сдвинутые отметки оставляют место для развилок, остановок, завалов
+/// и самого длинного варианта моста. У старых сохранений исходная сетка.
+pub fn marker(run: &Run, i: usize) -> f32 {
+    if run.plan.len() == 10 {
+        const METERS: [u16; SLOTS] = [
+            220, 560, 1360, 2150, 2760, 4740, 855, 1420, 1790, 2470,
+            3330, 3320, 3820, 4150, 4480,
+        ];
+        METERS[i % SLOTS] as f32
+    } else {
+        EVENTS[i].trigger_m
+    }
+}
+
+/// Ответить только за выбранные истории. Пустой план используется в старых
+/// сохранениях и тестах. Пройденные отметки разбираются по одной за кадр.
 pub fn poll(run: &mut Run) -> Option<usize> {
     let mut best: Option<(usize, f32)> = None;
-    for (i, ev) in EVENTS.iter().enumerate() {
-        if run.pos >= ev.trigger_m
-            && !run.fired_events.contains(&ev.id)
-            && best.map_or(true, |(_, t)| ev.trigger_m < t)
+    let classic = run.plan.is_empty();
+    for slot in 0..if classic { SLOTS } else { run.plan.len() } {
+        let i = if classic { slot } else { run.plan[slot] };
+        let Some(ev) = EVENTS.get(i) else { continue };
+        let at = marker(run, i);
+        if run.pos >= at && !run.fired_events.contains(&ev.id)
+            && best.is_none_or(|(_, t)| at < t)
         {
-            best = Some((i, ev.trigger_m));
+            best = Some((i, at));
         }
     }
-    if let Some((i, _)) = best {
-        run.fired_events.push(EVENTS[i].id);
-        return Some(i);
-    }
-    None
+    let (i, _) = best?;
+    let ev = &EVENTS[i];
+    run.fired_events.push(ev.id);
+    // Не навязываем развилку, если все доступные варианты сразу завершают рейс.
+    ev.choices.iter().any(|c| {
+        c.need.is_none_or(|req| req.met(run))
+            && run.hull + c.effect.hull > 0.0 && run.morale + c.effect.morale > 0.0
+    }).then_some(i)
 }
 
 /// Применить выбор игрока. Возвращает текст итога или None, если выбор
@@ -986,13 +1030,14 @@ pub fn choose(run: &mut Run, ev_idx: usize, choice_idx: usize) -> Option<&'stati
 /// праздничной ели, салюта, ящика с пуншем. `before`/`after` — окно в метрах
 /// до и после триггера.
 pub fn fx_proximity(run: &Run, id: &str, before: f32, after: f32) -> f32 {
-    let Some(ev) = EVENTS.iter().find(|e| e.id == id) else {
+    let Some(i) = EVENTS.iter().position(|e| e.id == id) else {
         return 0.0;
     };
-    if !run.fired_events.contains(&id) {
+    // Все три варианта праздничной встречи делят один объект на пути.
+    if !EVENTS[i % SLOTS..].iter().step_by(SLOTS).any(|e| run.fired_events.contains(&e.id)) {
         return 0.0;
     }
-    let d = run.pos - ev.trigger_m;
+    let d = run.pos - marker(run, i);
     if d < -before || d > after {
         return 0.0;
     }
@@ -1016,13 +1061,36 @@ mod tests {
 
     #[test]
     fn fifteen_events_with_required_balance() {
-        assert_eq!(EVENTS.len(), 15);
-        let bad = EVENTS.iter().filter(|e| e.kind == EventKind::Bad).count();
-        let good = EVENTS.iter().filter(|e| e.kind == EventKind::Good).count();
-        let ny = EVENTS.iter().filter(|e| e.kind == EventKind::NewYear).count();
-        assert_eq!(bad, 6, "плохих событий должно быть 6");
-        assert_eq!(good, 5, "хороших событий должно быть 5");
-        assert_eq!(ny, 4, "новогодних событий должно быть 4");
+        assert_eq!(EVENTS.len(), 45);
+        let mut seen = [false; 45];
+        for seed in 0..128 {
+            let plan = event_plan(seed);
+            assert_eq!(plan, event_plan(seed));
+            assert_eq!(plan.len(), 15);
+            if seed == 0 {
+                assert!(plan.iter().all(|&i| i < SLOTS));
+            }
+            assert!(plan.windows(2).all(|w| EVENTS[w[0]].trigger_m < EVENTS[w[1]].trigger_m));
+            let mut counts = [0; 3];
+            for i in plan {
+                seen[i] = true;
+                counts[EVENTS[i].kind as usize] += 1;
+            }
+            assert_eq!(counts, [6, 5, 4]);
+        }
+        assert!(seen.into_iter().all(|b| b));
+    }
+
+    #[test]
+    fn only_planned_variants_fire_once() {
+        let mut run = Run::new();
+        run.pos = 4900.0;
+        run.plan = event_plan(12345);
+        for i in run.plan.clone() {
+            assert_eq!(poll(&mut run), Some(i));
+        }
+        assert_eq!(poll(&mut run), None);
+        assert_eq!(run.fired_events.len(), 15);
     }
 
     #[test]

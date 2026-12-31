@@ -43,9 +43,12 @@
   }
   body { position: fixed; inset: 0; }
   #glcanvas {
-    position: fixed; inset: 0;
+    position: absolute;
+    top: env(safe-area-inset-top, 0px);
+    left: env(safe-area-inset-left, 0px);
     display: block;
-    width: 100vw; height: 100vh; height: 100dvh;
+    width: calc(100% - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+    height: calc(100% - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
     background: var(--bg);
     outline: none;
     touch-action: none;
@@ -210,10 +213,40 @@
   }
   canvas.addEventListener("pointerdown", focusGame, { passive: true });
   canvas.addEventListener("touchstart", focusGame, { passive: true });
-  window.addEventListener("blur", function () {
-    // После возврата фокуса в окно клавиатура снова слушает canvas.
-    setTimeout(focusGame, 0);
+  // События приходят между кадрами, в том числе при остановке WebView.
+  let pending = 0;
+  function pauseTrip() {
+    pending |= 1;
+    // Некоторые WebView не присылают touchend после ухода приложения в фон.
+    if (window.wasm_exports && window.wasm_exports.touch) {
+      for (const id of activeTouches) {
+        window.wasm_exports.touch(SAPP_EVENTTYPE_TOUCHES_ENDED, id, 0, 0);
+      }
+    }
+    activeTouches.clear();
+  }
+  const activeTouches = new Set();
+  canvas.addEventListener("touchstart", e => {
+    for (const t of e.changedTouches) activeTouches.add(t.identifier);
   });
+  for (const type of ["touchend", "touchcancel"]) {
+    canvas.addEventListener(type, e => {
+      for (const t of e.changedTouches) {
+        activeTouches.delete(t.identifier);
+        if (type === "touchcancel" && window.wasm_exports) {
+          // Ended снимает и синтетическое нажатие мыши в macroquad.
+          window.wasm_exports.touch(SAPP_EVENTTYPE_TOUCHES_ENDED, t.identifier, 0, 0);
+        }
+      }
+    });
+  }
+  window.addEventListener("blur", pauseTrip);
+  window.addEventListener("focus", focusGame);
+  window.addEventListener("pagehide", pauseTrip);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) pauseTrip();
+  });
+  window.addEventListener("frostline:back", () => { pending |= 2; });
 
   function showFatal(message) {
     if (failed) return;
@@ -274,6 +307,36 @@
 
   // Мост для сообщений о паниках из wasm (см. install_wasm_panic_hook в src/main.rs).
   if (window.importObject && window.importObject.env) {
+    const env = window.importObject.env;
+    env.fl_mobile_events = function (menu) {
+      window.frostlineAtMenu = !!menu;
+      const events = pending;
+      pending = 0;
+      return events;
+    };
+    env.fl_utc_day = () => Math.floor(Date.now() / 86400000);
+    let touchUI = navigator.maxTouchPoints > 0;
+    window.addEventListener("pointerdown", e => { touchUI = e.pointerType !== "mouse"; });
+    window.addEventListener("keydown", () => { touchUI = false; });
+    env.fl_device_features = function () {
+      if (window.FrostlineAndroid) return 1 | 4 | 8;
+      const full = document.fullscreenEnabled || document.webkitFullscreenEnabled;
+      return (navigator.vibrate ? 1 : 0) | (full ? 2 : 0) | (touchUI ? 8 : 0);
+    };
+    env.fl_haptic = function (ms) {
+      if (window.FrostlineAndroid) window.FrostlineAndroid.vibrate(ms);
+      else if (navigator.vibrate) navigator.vibrate(ms);
+    };
+    env.fl_fullscreen = function () {
+      if (window.FrostlineAndroid) return;
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      else if (document.webkitFullscreenElement) document.webkitExitFullscreen();
+      else if (document.documentElement.requestFullscreen) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      } else if (document.documentElement.webkitRequestFullscreen) {
+        document.documentElement.webkitRequestFullscreen();
+      }
+    };
     window.importObject.env.fl_js_log = function (ptr, len) {
       try {
         var text = new TextDecoder("utf-8").decode(new Uint8Array(wasm_memory.buffer, ptr, len));
@@ -302,7 +365,7 @@
   }, 50);
 
   // --- PWA: service worker и установка на домашний экран ---
-  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+  if (location.hostname !== "appassets.androidplatform.net" && "serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
     window.addEventListener("load", function () {
       navigator.serviceWorker.register("sw.js").catch(function (err) {
         nativeError.call(console, "SW register failed:", err);

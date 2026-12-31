@@ -8,6 +8,9 @@ use nanorand::{Rng, WyRand};
 use quad_storage::STORAGE;
 
 use crate::events;
+use crate::voyage::{Book, Page};
+use crate::consist::Fault;
+use serde::{Serialize, Deserialize};
 
 // ---------------------------------------------------------------------------
 // Логическая сетка экрана
@@ -18,20 +21,11 @@ pub const LOGICAL_W: f32 = 540.0;
 /// Логическая высота кадра (9:16).
 pub const LOGICAL_H: f32 = 960.0;
 /// Высота верхней панели HUD.
-pub const HUD_H: f32 = 166.0;
-/// Верх сцены (сразу под HUD).
+pub const HUD_H: f32 = 220.0;
+/// Начало основного слоя снега.
 pub const SCENE_Y: f32 = 166.0;
-/// Высота области сцены.
-#[allow(dead_code)]
-pub const SCENE_H: f32 = 562.0;
-/// Низ сцены.
-#[allow(dead_code)]
-pub const SCENE_BOTTOM: f32 = 728.0;
-/// Верх нижней панели управления.
-pub const PANEL_Y: f32 = 728.0;
-/// Высота нижней панели управления.
-#[allow(dead_code)]
-pub const PANEL_H: f32 = 232.0;
+/// Верх нижней панели на базовом экране.
+pub const PANEL_Y: f32 = 710.0;
 
 // ---------------------------------------------------------------------------
 // Маршрут и поезд
@@ -148,12 +142,17 @@ const KEY_BEST: &str = "frostline.best";
 const KEY_WINS: &str = "frostline.wins";
 const KEY_SOUND: &str = "frostline.sound";
 
-fn storage_get(key: &str) -> Option<String> {
+pub(crate) fn storage_get(key: &str) -> Option<String> {
+    if cfg!(test) { return None; }
     let guard = STORAGE.lock().ok()?;
     guard.get(key)
 }
 
-fn storage_set(key: &str, value: &str) {
+pub(crate) fn storage_set(key: &str, value: &str) {
+    // Тестовые рейсы не должны попадать в статистику игрока.
+    if cfg!(test) {
+        return;
+    }
     if let Ok(mut guard) = STORAGE.lock() {
         guard.set(key, value);
     }
@@ -223,9 +222,9 @@ impl GfxMode {
     /// Краткое описание пресета для меню и HUD.
     pub fn desc(self) -> &'static str {
         match self {
-            GfxMode::Eco => "30 FPS · рендер 0.6x · без постобработки",
-            GfxMode::Med => "45-60 FPS · прожектор · тёплый свет окон",
-            GfxMode::Ultra => "60+ FPS · полный постпроцесс · метель и искры",
+            GfxMode::Eco => "Экономия энергии, меньше снежинок и эффектов",
+            GfxMode::Med => "Свет прожектора и мягкое свечение окон",
+            GfxMode::Ultra => "Метель, искры и отражения света на снегу",
         }
     }
 
@@ -265,30 +264,36 @@ pub fn sector_index(pos: f32) -> usize {
 /// Профиль железнодорожного полотна.
 #[derive(Clone)]
 pub struct Track {
+    phase: f32,
     heights: Vec<f32>,
 }
 
 impl Track {
     /// Генерация детерминированного профиля 0..TRACK_MAX.
     pub fn generate() -> Self {
+        Self::from_seed(0)
+    }
+
+    pub fn from_seed(seed: u32) -> Self {
+        let phase = (seed % 4096) as f32 / 4096.0 * std::f32::consts::TAU;
         let n = (TRACK_MAX / TRACK_STEP) as usize + 1;
         let mut heights = Vec::with_capacity(n);
         let mut h = 0.0f32;
         for i in 0..n {
             heights.push(h);
             let mid = i as f32 * TRACK_STEP + TRACK_STEP * 0.5;
-            h += Self::grade_fn(mid) * TRACK_STEP;
+            h += Self::grade_fn(mid, phase) * TRACK_STEP;
         }
-        Track { heights }
+        Track { heights, phase }
     }
 
     /// Аналитический уклон (dh/ds) в точке s с учётом полок станций и старта.
-    pub fn grade_fn(s: f32) -> f32 {
+    fn grade_fn(s: f32, phase: f32) -> f32 {
         let s = s.clamp(0.0, TRACK_MAX);
         // Плавные "американские горки" высотой до ~6% уклона.
-        let rolling = 0.032 * (s / 172.0 + 0.45).sin()
-            + 0.019 * (s / 78.0 + 1.35).sin()
-            + 0.008 * (s / 43.0 + 2.4).sin();
+        let rolling = 0.032 * (s / 172.0 + 0.45 + phase).sin()
+            + 0.019 * (s / 78.0 + 1.35 - phase).sin()
+            + 0.008 * (s / 43.0 + 2.4 + phase).sin();
         // Финальный подъём к Последнему Куполу.
         let climb =
             0.024 * smoothstep(4010.0, 4260.0, s) * (1.0 - smoothstep(4740.0, 4890.0, s));
@@ -315,7 +320,7 @@ impl Track {
 
     /// Уклон в точке s (dh/ds).
     pub fn grade(&self, s: f32) -> f32 {
-        Self::grade_fn(s)
+        Self::grade_fn(s, self.phase)
     }
 
     /// Высота полотна в метрах относительно старта.
@@ -335,12 +340,14 @@ impl Track {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize)]
 pub enum HazardKind {
     IceDrift,
     Bridge,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize)]
 pub enum HazardState {
     /// Опасность активна.
     Active,
@@ -351,6 +358,7 @@ pub enum HazardState {
 }
 
 #[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize)]
 pub struct Hazard {
     pub kind: HazardKind,
     /// Начало опасности по маршруту (метр).
@@ -479,6 +487,7 @@ pub fn upgrade_name(id: UpgradeId) -> &'static str {
 }
 
 #[derive(Clone, Copy, Default, Debug)]
+#[derive(Serialize, Deserialize)]
 pub struct Upgrades {
     pub engine: u8,
     pub insulation: u8,
@@ -595,7 +604,22 @@ pub enum Tone {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone)]
+#[derive(Serialize, Deserialize)]
 pub struct Run {
+    #[serde(default)]
+    pub faults: [bool; 5],
+    #[serde(default)]
+    pub paint: u8,
+    pub plan: Vec<usize>,
+    pub seed: u32,
+    pub loco: u8,
+    pub crew: u8,
+    pub difficulty: u8,
+    pub endless: bool,
+    pub laps: u32,
+    pub branches: [u8; 2],
+    pub lesson: u8,
+    pub crashes: u32,
     /// Позиция носа локомотива, м.
     pub pos: f32,
     /// Скорость, км/ч.
@@ -621,14 +645,18 @@ pub struct Run {
     pub next_station: usize,
     pub missed_stations: u32,
     pub stations_docked: u32,
+    #[serde(default)]
+    pub leg_stations: u8,
 
     /// id уже сработавших ивентов.
+    #[serde(deserialize_with = "crate::voyage::read_fired")]
     pub fired_events: Vec<&'static str>,
     /// Индекс ивента, чья модалка открыта.
     pub active_event: Option<usize>,
     /// Индекс станции, где состав пристыкован.
     pub docked_at: Option<usize>,
 
+    #[serde(skip)]
     pub outcome: Option<Outcome>,
 
     /// Оставшееся время ручной расчистки завала, с.
@@ -665,6 +693,18 @@ impl Run {
     /// Новый рейс в начальном состоянии.
     pub fn new() -> Self {
         Run {
+            plan: Vec::new(),
+            faults: [false; 5],
+            paint: 0,
+            seed: 0,
+            loco: 0,
+            crew: 0,
+            difficulty: 1,
+            endless: false,
+            laps: 0,
+            branches: [0; 2],
+            lesson: 0,
+            crashes: 0,
             pos: 0.0,
             speed: 0.0,
             throttle: 0.0,
@@ -680,6 +720,7 @@ impl Run {
             next_station: 0,
             missed_stations: 0,
             stations_docked: 0,
+            leg_stations: 0,
             fired_events: Vec::new(),
             active_event: None,
             docked_at: None,
@@ -703,28 +744,38 @@ impl Run {
     // ---- Производные характеристики ----
 
     pub fn max_hull(&self) -> f32 {
-        100.0 + 20.0 * self.upgrades.hull as f32
+        [100.0, 130.0, 100.0, 90.0, 115.0][self.loco as usize] + 20.0 * self.upgrades.hull as f32
     }
 
     /// Множитель тяги от улучшений двигателя (спасённые инженеры утяжеляют состав).
     pub fn engine_mult(&self) -> f32 {
         (1.0 + 0.12 * self.upgrades.engine as f32)
+            * [1.0, 0.91, 1.18, 1.0, 1.0][self.loco as usize]
+            * if self.broken(Fault::Engine) { 0.86 } else { 1.0 }
             * (1.0 - ENGINEER_POWER_PENALTY * self.engineers.min(ENGINEERS_MAX) as f32)
     }
 
     /// Множитель теплопотерь от изоляции.
     pub fn insulation_mult(&self) -> f32 {
-        1.0 - 0.14 * self.upgrades.insulation as f32
+        (1.0 - 0.14 * self.upgrades.insulation as f32)
+            * if self.loco == 3 { 0.82 } else { 1.0 }
+            * if self.broken(Fault::Coach) { 1.15 } else { 1.0 }
     }
 
     /// Множитель скорости набора давления.
     pub fn reactor_mult(&self) -> f32 {
-        1.0 + 0.18 * self.upgrades.reactor as f32
+        (1.0 + 0.18 * self.upgrades.reactor as f32)
+            * if self.loco == 4 { 1.14 } else { 1.0 }
+            * if self.broken(Fault::Boiler) { 0.88 } else { 1.0 }
     }
 
     /// Множитель расхода угля.
     pub fn coal_mult(&self) -> f32 {
-        1.0 - 0.09 * self.upgrades.reactor as f32
+        (1.0 - 0.09 * self.upgrades.reactor as f32)
+            * [1.0, 1.0, 1.12, 1.0, 1.09][self.loco as usize]
+            * if self.broken(Fault::Freight) { 1.12 } else { 1.0 }
+            * if self.crew == 1 { 0.88 } else { 1.0 }
+            * [0.80, 1.0, 1.16][self.difficulty as usize]
     }
 
     pub fn upgrade_level(&self, id: UpgradeId) -> u8 {
@@ -737,6 +788,8 @@ impl Run {
 
     pub fn weather(&self) -> f32 {
         SECTOR_WEATHER[self.sector()]
+            * [0.74, 1.0, 1.14][self.difficulty as usize]
+            * (1.0 + self.laps.min(8) as f32 * 0.045)
     }
 
     /// Текущий расход угля, ед/с (попутный ветер обнуляет расход).
@@ -898,6 +951,34 @@ pub struct AlertInfo {
     pub blink: bool,
 }
 
+/// Интенсивность снегопада и плотность тумана. Между опорными
+/// точками фронта плавно меняются и картинка, и громкость ветра.
+#[derive(Clone, Copy, Debug)]
+pub struct Front {
+    pub snow: f32,
+    pub fog: f32,
+}
+
+impl Run {
+    pub fn front(&self) -> Front {
+        const PROFILE: [(f32, f32); 6] = [
+            (0.18, 0.04), (0.02, 0.88), (0.44, 0.21),
+            (1.00, 0.40), (0.29, 0.15), (0.00, 0.00),
+        ];
+        let seed = self.leg_seed();
+        let phase = self.pos / 510.0 + ((seed >> 8) % 100) as f32 * 0.01;
+        let idx = (phase as usize + seed as usize % PROFILE.len()) % PROFILE.len();
+        let (snow, fog) = PROFILE[idx];
+        let (s2, f2) = PROFILE[(idx + 1) % PROFILE.len()];
+        let k = smoothstep(0.18, 0.84, phase.fract());
+        let fade = smoothstep(0.0, 180.0, self.pos) * (1.0 - smoothstep(4780.0, TRACK_END, self.pos));
+        Front {
+            snow: 0.26 + (snow + (s2 - snow) * k - 0.26) * fade,
+            fog: (fog + (f2 - fog) * k) * fade,
+        }
+    }
+}
+
 /// Параметры сцены для рендера (в меню — демо-прогулка, иначе — текущий рейс).
 #[derive(Clone, Copy, Debug)]
 pub struct SceneVals {
@@ -908,6 +989,7 @@ pub struct SceneVals {
     pub heat: f32,
     pub pressure: f32,
     pub demo: bool,
+    pub front: Front,
     /// 0..1: сила крио-шторма (белая мгла, падение видимости).
     pub cryo01: f32,
     /// 0..1: северное сияние переливается изумрудно-бирюзовым.
@@ -923,6 +1005,7 @@ pub struct SceneVals {
 // ---------------------------------------------------------------------------
 
 pub struct Game {
+    pub book: Book,
     pub screen: Screen,
     pub help_from: Screen,
     pub run: Run,
@@ -935,6 +1018,7 @@ pub struct Game {
     pub time: f32,
     /// Позиция демо-состава в меню, м.
     pub menu_pos: f32,
+    storm_opacity: f32,
     /// Активное уведомление.
     pub toast: Option<Toast>,
     /// Сила тряски экрана (затухает).
@@ -991,6 +1075,7 @@ impl Game {
         let mut rng = WyRand::new_seed(seed);
         let wind_seed = (rng.generate::<u64>() & 0xFFFF_FFFF) as u32;
         Game {
+            book: Book::load(),
             screen: Screen::Menu,
             help_from: Screen::Menu,
             run: Run::new(),
@@ -1000,6 +1085,7 @@ impl Game {
             wins,
             time: 0.0,
             menu_pos: 3958.0,
+            storm_opacity: 0.0,
             toast: None,
             shake: 0.0,
             flash: 0.0,
@@ -1012,6 +1098,10 @@ impl Game {
     }
 
     // ---- Навигация ----
+
+    pub fn route_seed(&mut self) -> u32 {
+        self.rng.generate::<u32>().max(1)
+    }
 
     pub fn start_run(&mut self) {
         self.run = Run::new();
@@ -1028,12 +1118,17 @@ impl Game {
     }
 
     pub fn go_menu(&mut self) {
+        self.checkpoint();
+        self.book.page = Page::None;
         self.run = Run::new();
+        self.run.loco = self.book.preferences.loco;
+        self.track = Track::generate();
         self.screen = Screen::Menu;
         self.toast = None;
         self.shake = 0.0;
         self.flash = 0.0;
         self.menu_pos = 3958.0;
+        self.storm_opacity = 0.0;
     }
 
     pub fn pause(&mut self) {
@@ -1060,7 +1155,13 @@ impl Game {
     }
 
     pub fn cycle_gfx(&mut self) {
-        self.gfx = self.gfx.next();
+        self.set_gfx(self.gfx.next());
+    }
+
+    pub fn set_gfx(&mut self, mode: GfxMode) {
+        self.book.preferences.auto = false;
+        self.book.persist_preferences();
+        self.gfx = mode;
         storage_set(KEY_GFX, self.gfx.key());
         self.toast(
             format!("ГРАФИКА: {}", self.gfx.label()),
@@ -1101,6 +1202,10 @@ impl Game {
     pub fn update(&mut self, dt: f32, input: &InputFrame) {
         let dt = dt.clamp(0.0, 0.05);
         self.time += dt;
+        let in_storm = self.run.cryo_time > 0.0 || self.run.active_event.is_some_and(|id| {
+            matches!(events::EVENTS[id].id, "cryo_storm" | "blind_cut" | "ice_needles")
+        });
+        self.storm_opacity = (self.storm_opacity + if in_storm { dt * 0.9 } else { -dt * 0.68 }).clamp(0.0, 1.0);
 
         if let Some(t) = &mut self.toast {
             t.t += dt;
@@ -1131,9 +1236,17 @@ impl Game {
                 self.menu_pos += (46.0 / 3.6) * dt;
                 if self.menu_pos > 4552.0 {
                     self.menu_pos = 3958.0;
+        self.storm_opacity = 0.0;
                 }
             }
-            Screen::Driving => self.step_driving(dt, input),
+            Screen::Driving if self.book.page == Page::None => {
+                if self.run.lesson == 1 && self.run.time == 0.0 && !input.boost_key && !self.pedal_boost {
+                    return;
+                }
+                self.step_driving(dt, input);
+                self.guide(input);
+            }
+            Screen::Driving => {}
             Screen::Help | Screen::Station | Screen::Paused | Screen::Outcome => {}
         }
     }
@@ -1166,15 +1279,8 @@ impl Game {
             self.run.throttle = (self.run.throttle - 6.0 * dt).max(0.0);
             self.run.brake = (self.run.brake - 6.0 * dt).max(0.0);
             self.run.speed = 0.0;
-        } else if braking {
-            self.run.brake = (self.run.brake + 3.4 * dt).min(1.0);
-            self.run.throttle = (self.run.throttle - 4.0 * dt).max(0.0);
-        } else if boosting {
-            self.run.throttle = (self.run.throttle + 2.6 * dt).min(1.0);
-            self.run.brake = (self.run.brake - 5.0 * dt).max(0.0);
         } else {
-            self.run.throttle = (self.run.throttle - 2.2 * dt).max(0.0);
-            self.run.brake = (self.run.brake - 5.0 * dt).max(0.0);
+            self.run.update_pedals(dt, boosting, braking);
         }
 
         // --- Топка и давление котла ---
@@ -1221,12 +1327,13 @@ impl Game {
                         break;
                     }
                 }
-                self.run.heat = (self.run.heat - 7.0).max(0.0);
+                let loss = [5.0, 7.0, 7.0][self.run.difficulty as usize];
+                self.run.heat = (self.run.heat - loss).max(0.0);
                 self.run.morale = (self.run.morale - 5.0).max(0.0);
                 self.run.fx_smash = 0.7;
                 self.toast(
                     "ЗАВАЛ РАСЧИЩЕН",
-                    "Тепло -7 | Мораль -5. Можно продолжать движение.",
+                    format!("Тепло −{loss:.0}   /   Мораль −5"),
                     Tone::Frost,
                 );
             } else {
@@ -1234,21 +1341,8 @@ impl Game {
             }
         } else {
             // --- Тяга, сопротивление, уклон, тормоз ---
-            let v = self.run.speed;
-            let p01 = ((p_old + p) * 0.5) / 100.0;
-            let grade = self.track.grade(self.run.pos);
-            let power = 8.4 * self.run.engine_mult() * (0.35 + 0.65 * p01) * self.run.throttle;
-            let mut a = power - grade * 32.5;
-            if v > 0.05 {
-                a -= 0.00125 * v * v + 0.016 * v + 0.12;
-            }
-            a -= 12.0 * self.run.brake;
-            let mut nv = v + a * dt;
-            if nv < 0.0 || (v <= 0.01 && a <= 0.0) {
-                nv = 0.0;
-            }
-            self.run.speed = nv;
-            self.run.pos = (self.run.pos + nv * dt / 3.6).min(TRACK_END + 5.0);
+            let p01 = (p_old + p) * 0.005;
+            self.run.move_train(self.track.grade(self.run.pos), p01, dt);
             self.run.time += dt;
         }
 
@@ -1271,8 +1365,9 @@ impl Game {
         self.run.morale = (self.run.morale + (punch_up - cold_pen) * dt).clamp(0.0, MORALE_MAX);
 
         // --- Опасности на пути ---
+        if self.check_vitals() { return; }
         self.step_hazards(dt);
-        if self.screen != Screen::Driving || self.run.outcome.is_some() {
+        if self.screen != Screen::Driving || self.run.outcome.is_some() || self.check_vitals() {
             return;
         }
 
@@ -1326,12 +1421,15 @@ impl Game {
                 return;
             }
             if pos >= TRACK_END {
-                self.finish(Outcome::Victory);
+                if self.run.endless {
+                    self.next_leg();
+                } else {
+                    self.finish(Outcome::Victory);
+                }
                 return;
             }
         }
 
-        self.check_vitals();
     }
 
     fn step_hazards(&mut self, dt: f32) {
@@ -1392,12 +1490,13 @@ impl Game {
                 self.run.heat = (self.run.heat - 8.0).max(0.0);
                 self.run.hull = (self.run.hull - 10.0).max(0.0);
                 self.run.morale = (self.run.morale - 3.0).max(0.0);
+                let car = self.run.impact(Fault::Engine, i);
                 self.run.fx_smash = 1.35;
                 self.shake = self.shake.max(11.0);
                 self.flash = 0.55;
                 self.toast(
                     "ЗАВАЛ ПРОТАРАНЕН",
-                    "Корпус -10 | Тепло -8 | Мораль -3",
+                    format!("Повреждены двигатель и {}. Корпус −10, тепло −8, мораль −3.", car.label().to_lowercase()),
                     Tone::Brass,
                 );
                 if self.run.hull <= 0.0 {
@@ -1420,6 +1519,8 @@ impl Game {
         }
 
         if let Some((i, limit)) = bridge_crash {
+            let car = self.run.impact(Fault::Brakes, i);
+            self.run.crashes += 1;
             self.run.hazards[i].state = HazardState::Crashed;
             self.run.hazards[i].over = 0.0;
             self.run.speed *= 0.25;
@@ -1432,8 +1533,8 @@ impl Game {
             self.toast(
                 "АВАРИЯ НА МОСТУ",
                 format!(
-                    "Лимит {} км/ч превышен. Корпус -24 | Тепло -10 | Мораль -8",
-                    limit as i32
+                    "Лимит {:.0} км/ч. Повреждены тормоза и {}. Корпус −24, тепло −10, мораль −8.",
+                    limit, car.label().to_lowercase()
                 ),
                 Tone::Alarm,
             );
@@ -1465,6 +1566,7 @@ impl Game {
             run.next_station = idx + 1;
             run.docked_at = Some(idx);
             run.stations_docked += 1;
+            run.leg_stations += 1;
             run.speed = 0.0;
             run.throttle = 0.0;
             run.brake = 0.0;
@@ -1485,6 +1587,12 @@ impl Game {
         self.run.coal = (self.run.coal + STATION_SUPPLY_COAL).min(COAL_MAX);
         self.run.parts = (self.run.parts + STATION_SUPPLY_PARTS).min(PARTS_MAX);
         self.run.morale = (self.run.morale + STATION_SUPPLY_MORALE).min(MORALE_MAX);
+        match idx {
+            0 => self.run.coal = (self.run.coal + 8.0).min(COAL_MAX),
+            1 => self.run.hull = (self.run.hull + 15.0).min(self.run.max_hull()),
+            2 => self.run.heat = (self.run.heat + 15.0).min(HEAT_MAX),
+            _ => self.run.morale = (self.run.morale + 10.0).min(MORALE_MAX),
+        }
         let dc = (self.run.coal - before_coal).round() as i32;
         let dp = (self.run.parts - before_parts).round() as i32;
         let dm = (self.run.morale - before_morale).round() as i32;
@@ -1516,7 +1624,7 @@ impl Game {
         if outcome == Outcome::Victory {
             self.run.pos = TRACK_END;
         }
-        let dist = self.run.pos.clamp(0.0, TRACK_END);
+        let dist = self.run.distance();
         let mut record = false;
         if dist > self.best_m + 0.5 {
             self.best_m = dist;
@@ -1529,13 +1637,14 @@ impl Game {
             storage_set(KEY_WINS, &self.wins.to_string());
         }
         self.screen = Screen::Outcome;
+        self.record_finish(outcome);
         self.shake = 0.0;
     }
 
     // ---- Действия на станции ----
 
     pub fn repair_block(&self) -> Option<&'static str> {
-        if self.run.hull >= self.run.max_hull() - 0.5 {
+        if self.run.hull >= self.run.max_hull() - 0.5 && self.run.faults_count() == 0 {
             Some("КОРПУС В НОРМЕ")
         } else if self.run.parts < REPAIR_COST {
             Some("НУЖНА 1 ЗАПЧАСТЬ")
@@ -1569,7 +1678,7 @@ impl Game {
 
     /// Ремонт корпуса: 1 запчасть -> +30 корпуса.
     pub fn station_repair(&mut self) -> bool {
-        if self.repair_block().is_some() {
+        if self.repair_block().is_some() || self.run.hull >= self.run.max_hull() - 0.5 {
             return false;
         }
         self.run.parts -= REPAIR_COST;
@@ -1779,14 +1888,14 @@ impl Game {
             };
         }
         let s = run.sector();
-        let base = format!(
-            "СЕКТОР {}/5 · {} · РАСХОД ТЕПЛА x{:.2}",
-            s + 1,
-            SECTOR_NAMES[s],
-            SECTOR_WEATHER[s]
-        );
+        let front = run.front();
+        let weather = if front.snow > 0.72 { "МЕТЕЛЬ" }
+            else if front.fog > 0.48 { "ТУМАН" }
+            else if front.snow < 0.14 { "ЗАТИШЬЕ" }
+            else { "СНЕГ" };
+        let base = format!("{}/5 · {} · {} · ТЕПЛО ×{:.2}", s + 1, SECTOR_NAMES[s], weather, run.weather());
         let text = if run.engineers > 0 {
-            format!("{} · ИНЖЕНЕРЫ: {}", base, run.engineers)
+            format!("{} · ИНЖ. {}", base, run.engineers)
         } else {
             base
         };
@@ -1954,6 +2063,7 @@ impl Game {
                 heat: 72.0,
                 pressure: 60.0,
                 demo: true,
+                front: Front { snow: 0.32, fog: 0.08 },
                 cryo01: 0.0,
                 aurora01: 0.0,
                 fireworks01: 0.0,
@@ -1963,12 +2073,8 @@ impl Game {
                 let run = &self.run;
                 let active_id = run.active_event.map(|i| events::EVENTS[i].id);
                 // Пока модалка открыта, погодный/небесный эффект уже виден на фоне.
-                let cryo01 = if active_id == Some("cryo_storm") {
-                    1.0
-                } else {
-                    (run.cryo_time / 1.2).clamp(0.0, 1.0)
-                };
-                let aurora01 = if active_id == Some("aurora") {
+                let cryo01 = self.storm_opacity;
+                let aurora01 = if matches!(active_id, Some("aurora" | "green_signal" | "polar_camera")) {
                     1.0
                 } else {
                     (run.aurora_time / 1.2).clamp(0.0, 1.0)
@@ -1983,6 +2089,7 @@ impl Game {
                     heat: run.heat,
                     pressure: run.pressure,
                     demo: false,
+                    front: run.front(),
                     cryo01,
                     aurora01,
                     fireworks01,

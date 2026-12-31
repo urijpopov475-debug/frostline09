@@ -23,7 +23,7 @@ if (-not $iscc) {
 }
 
 # Пересобираем release-бинарник, чтобы установщик получил свежую версию.
-cargo build --release
+cargo build --release --locked
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 New-Item -ItemType Directory -Force -Path (Join-Path $root "dist") | Out-Null

@@ -4,7 +4,7 @@
 
 #define AppName "FROSTLINE 09: LAST EXPRESS"
 #define AppShortName "FROSTLINE 09"
-#define AppVersion "1.0.0"
+#define AppVersion "1.1.0"
 #define AppPublisher "FROSTLINE 09"
 #define AppExeName "frostline09.exe"
 
@@ -30,7 +30,7 @@ UninstallDisplayName={#AppName}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-VersionInfoVersion=1.0.0.0
+VersionInfoVersion=1.1.0.0
 VersionInfoCompany={#AppPublisher}
 VersionInfoDescription=FROSTLINE 09: LAST EXPRESS - установщик
 VersionInfoProductName={#AppName}
@@ -55,6 +55,3 @@ Name: "{autodesktop}\{#AppShortName}"; Filename: "{app}\{#AppExeName}"; IconFile
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
-
-[UninstallDelete]
-Type: filesandordirs; Name: "{app}"

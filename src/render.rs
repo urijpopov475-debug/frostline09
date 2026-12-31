@@ -12,9 +12,10 @@
 use macroquad::miniquad::{UniformDesc, UniformType};
 use macroquad::prelude::*;
 
+use crate::consist::Fault;
 use crate::state::{
-    HazardKind, HazardState, Game, GfxMode, SceneVals, Track, CAR_COUNT, CAR_GAP, CAR_W,
-    ICE_SMASH_SPEED, LOGICAL_H, LOGICAL_W, PANEL_Y, PX_PER_M, SCENE_Y, STATION_POS, TRAIN_X,
+    smoothstep, HazardKind, HazardState, Game, GfxMode, SceneVals, Track, CAR_COUNT, CAR_GAP, CAR_W,
+    LOGICAL_H, LOGICAL_W, PANEL_Y, PX_PER_M, SCENE_Y, STATION_POS, TRAIN_X,
 };
 
 // ---------------------------------------------------------------------------
@@ -24,7 +25,6 @@ use crate::state::{
 pub const C_BG: Color = Color::new(0.0196, 0.0235, 0.0314, 1.0); // #050608
 #[allow(dead_code)]
 pub const C_STEEL: Color = Color::new(0.0667, 0.0784, 0.0980, 1.0); // #111419
-pub const C_FRAME: Color = Color::new(0.1725, 0.2078, 0.2510, 1.0); // #2C3540
 pub const C_BRASS: Color = Color::new(0.8863, 0.6039, 0.2314, 1.0); // #E29A3B
 pub const C_FROST: Color = Color::new(0.3216, 0.6471, 0.7216, 1.0); // #52A5B8
 pub const C_ALARM: Color = Color::new(0.7882, 0.2314, 0.2196, 1.0); // #C93B38
@@ -165,15 +165,13 @@ const MAX_VERTS: usize = 2_400;
 pub struct Painter {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u16>,
-    batches: usize,
 }
 
 impl Painter {
     pub fn new() -> Self {
         Painter {
             vertices: Vec::with_capacity(4096),
-            indices: Vec::with_capacity(6144),
-            batches: 0,
+            indices: Vec::with_capacity(5000),
         }
     }
 
@@ -187,7 +185,6 @@ impl Painter {
             texture: None,
         };
         draw_mesh(&mesh);
-        self.batches += 1;
         // Возвращаем аллокации для переиспользования.
         self.vertices = mesh.vertices;
         self.indices = mesh.indices;
@@ -197,7 +194,7 @@ impl Painter {
 
     #[inline]
     fn ensure(&mut self, extra_verts: usize) {
-        if self.vertices.len() + extra_verts >= MAX_VERTS {
+        if self.vertices.len() + extra_verts >= MAX_VERTS || self.indices.len() + extra_verts * 3 >= 5000 {
             self.flush();
         }
     }
@@ -294,17 +291,7 @@ impl Painter {
 
     /// Круг (или эллипс) со сглаживанием цветом.
     pub fn circle(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, color: Color, seg: usize) {
-        if rx <= 0.0 || ry <= 0.0 || seg < 3 {
-            return;
-        }
-        let center = vec2(cx, cy);
-        let mut prev = vec2(cx + rx, cy);
-        for i in 1..=seg {
-            let a = i as f32 / seg as f32 * std::f32::consts::TAU;
-            let cur = vec2(cx + rx * a.cos(), cy + ry * a.sin());
-            self.tri(center, prev, cur, color);
-            prev = cur;
-        }
+        self.circle_grad(cx, cy, rx, ry, color, color, seg);
     }
 
     /// Круг с радиальным градиентом (центр c0 -> край c1).
@@ -321,14 +308,20 @@ impl Painter {
         if rx <= 0.0 || ry <= 0.0 || seg < 3 {
             return;
         }
-        let center = vec2(cx, cy);
-        let mut prev = vec2(cx + rx, cy);
-        for i in 1..=seg {
-            let a = i as f32 / seg as f32 * std::f32::consts::TAU;
-            let cur = vec2(cx + rx * a.cos(), cy + ry * a.sin());
-            self.tri4(center, prev, cur, c0, c1, c1);
+        // Общие вершины по ободу. Особенно заметна экономия на снеге
+        // и колёсах, где много маленьких окружностей в каждом кадре.
+        self.ensure(seg + 1);
+        let center = self.push_vertex(vec2(cx, cy), c0);
+        let first = self.push_vertex(vec2(cx + rx, cy), c1);
+        let mut prev = first;
+        let step = std::f32::consts::TAU / seg as f32;
+        for i in 1..seg {
+            let (sin, cos) = (i as f32 * step).sin_cos();
+            let cur = self.push_vertex(vec2(cx + rx * cos, cy + ry * sin), c1);
+            self.indices.extend_from_slice(&[center, prev, cur]);
             prev = cur;
         }
+        self.indices.extend_from_slice(&[center, prev, first]);
     }
 
     /// Кольцо (arc) между углами a0..a1 (радианы).
@@ -515,7 +508,7 @@ void main() {
     vec2 uv = v_uv;
     vec2 sp = v_screen;
     vec2 px = vec2(1.0 / 540.0, 1.0 / 960.0);
-    float in_scene = step(166.0, sp.y) * step(sp.y, 728.0);
+    float in_scene = smoothstep(24.0, 95.0, sp.y) * (1.0 - smoothstep(720.0, 850.0, sp.y));
 
     vec3 base = texture2D(Texture, uv).rgb;
 
@@ -586,7 +579,7 @@ void main() {
     vec2 vg = (sp / vec2(540.0, 960.0) - 0.5) * vec2(1.05, 0.9);
     float vig = 1.0 - 0.34 * smoothstep(0.28, 0.82, length(vg));
     col *= mix(1.0, vig, in_scene);
-    float grain = (hash21(mod(floor(sp) + vec2(fract(u_time) * 13.0), vec2(97.0))) - 0.5) * 0.028;
+    float grain = (hash21(mod(floor(sp) + vec2(fract(u_time) * 13.0), vec2(97.0))) - 0.5) * 0.014;
     col += grain * in_scene;
 
     gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
@@ -627,16 +620,16 @@ void main() {
     vec2 uv = v_uv;
     vec2 sp = v_screen;
     vec2 px = vec2(1.0 / 540.0, 1.0 / 960.0);
-    float in_scene = step(166.0, sp.y) * step(sp.y, 728.0);
+    float in_scene = smoothstep(24.0, 95.0, sp.y) * (1.0 - smoothstep(720.0, 850.0, sp.y));
 
     // Тепловое марево у котла реакторного вагона (искажение uv).
-    vec2 reactor = vec2(u_train.x * 540.0 - 67.0, u_train.y * 960.0);
-    vec2 hd = (sp - reactor) / vec2(56.0, 86.0);
+    vec2 reactor = vec2(u_train.x * 540.0 + 39.5, u_train.y * 960.0 - 68.0);
+    vec2 hd = (sp - reactor) / vec2(34.0, 36.0);
     float hot = exp(-dot(hd, hd) * 1.4) * (0.35 + u_glow.z) * in_scene;
     vec2 wobble = vec2(
         sin(sp.y * 0.16 + u_time * 3.4) + 0.5 * sin(sp.y * 0.37 - u_time * 2.1),
         cos(sp.x * 0.19 + u_time * 2.6)
-    ) * 0.0022 * hot;
+    ) * 0.0013 * hot * (1.0 - smoothstep(465.0, 500.0, sp.y));
     vec2 suv = uv + wobble;
 
     vec3 base = texture2D(Texture, suv).rgb;
@@ -698,7 +691,7 @@ void main() {
         float n2 = vnoise(vec2(ahead * 0.06 - u_time * 1.1, d.y * 0.08 + 13.0));
         float dust = 0.68 + 0.32 * n1 * (0.6 + 0.4 * n2);
         float beam = band * fall * ray * dust * u_beam.z;
-        col += vec3(1.0, 0.80, 0.48) * beam * 0.30 * in_scene;
+        col += vec3(1.0, 0.80, 0.48) * beam * 0.20 * in_scene;
         col += vec3(1.0, 0.92, 0.74) * band2 * fall * dust * u_beam.z * 0.16 * in_scene;
         // Кружащиеся в луче снежинки.
         vec2 gp = mod(floor(sp * 0.62 + vec2(-u_time * 18.0, u_time * 26.0)), vec2(97.0));
@@ -758,6 +751,32 @@ void main() {
 // Renderer
 // ---------------------------------------------------------------------------
 
+/// Центр сцены остаётся на месте, на высоких телефонах открываем больше
+/// неба и переднего плана. Координаты указаны в логических пикселях.
+#[derive(Clone, Copy)]
+pub struct Viewport {
+    scale: f32,
+    origin: Vec2,
+    pub extra: f32,
+}
+
+impl Viewport {
+    pub fn new(width: f32, height: f32) -> Self {
+        let scale = (width / LOGICAL_W).min(height / LOGICAL_H).max(0.0001);
+        Self {
+            scale,
+            origin: (vec2(width, height) - vec2(LOGICAL_W, LOGICAL_H) * scale) * 0.5,
+            extra: ((height / scale - LOGICAL_H) * 0.5).clamp(0.0, 160.0),
+        }
+    }
+
+    pub fn point(self, pixel: Vec2) -> Option<Vec2> {
+        let p = (pixel - self.origin) / self.scale;
+        ((0.0..=LOGICAL_W).contains(&p.x)
+            && (-self.extra..=LOGICAL_H + self.extra).contains(&p.y)).then_some(p)
+    }
+}
+
 pub struct Renderer {
     rt: RenderTarget,
     rt_w: u32,
@@ -765,9 +784,7 @@ pub struct Renderer {
     gfx: GfxMode,
     mat_med: Option<Material>,
     mat_ultra: Option<Material>,
-    /// Активная камера вывода (логические координаты 540x960).
-    pub view: (f32, f32, f32, f32), // x, y, w, h в пикселях окна
-    pub scale: f32,
+    painter: Painter,
 }
 
 impl Renderer {
@@ -792,8 +809,7 @@ impl Renderer {
             gfx,
             mat_med,
             mat_ultra,
-            view: (0.0, 0.0, LOGICAL_W, LOGICAL_H),
-            scale: 1.0,
+            painter: Painter::new(),
         }
     }
 
@@ -820,8 +836,16 @@ impl Renderer {
         }
     }
 
-    /// Отрисовать сцену в RenderTarget.
+    // Полностью закрытые интерфейсом сцены не требуют геометрии и постобработки.
+    fn scene_visible(game: &Game) -> bool {
+        use crate::state::Screen;
+        use crate::voyage::Page;
+        !matches!(game.screen, Screen::Station | Screen::Help)
+            && !matches!(game.book.page, Page::History | Page::Settings | Page::Workshop)
+    }
+
     pub fn draw_scene(&mut self, game: &Game) {
+        if !Self::scene_visible(game) { return; }
         let sv = game.scene_vals();
         let mut cam = Camera2D::from_display_rect(Rect::new(0.0, 0.0, LOGICAL_W, LOGICAL_H));
         cam.render_target = Some(self.rt.clone());
@@ -838,57 +862,45 @@ impl Renderer {
         );
         set_camera(&cam);
 
-        let mut p = Painter::new();
-        draw_scene_inner(&mut p, game, &sv, self.gfx);
-        p.flush();
+        clear_background(C_BG);
+        draw_scene_inner(&mut self.painter, game, &sv, self.gfx);
+        self.painter.flush();
 
         set_default_camera();
     }
 
-    /// Вывести RenderTarget в окно (letterbox 9:16) с постобработкой,
+    /// Вывести RenderTarget в окно с постобработкой,
     /// затем активировать камеру логических координат для UI.
-    pub fn present(&mut self, game: &Game) {
+    pub fn present(&self, game: &Game, view: Viewport) {
         let sw = screen_width();
         let sh = screen_height();
         clear_background(C_BG);
 
-        let scale = (sw / LOGICAL_W).min(sh / LOGICAL_H).max(0.0001);
-        let vw = LOGICAL_W * scale;
-        let vh = LOGICAL_H * scale;
-        let vx = (sw - vw) * 0.5;
-        let vy = (sh - vh) * 0.5;
-        self.scale = scale;
-        self.view = (vx, vy, vw, vh);
-
-        let mut cam = Camera2D::from_display_rect(Rect::new(0.0, 0.0, LOGICAL_W, LOGICAL_H));
-        cam.target = vec2(270.0, 480.0);
-        cam.zoom = vec2(2.0 * scale / sw, 2.0 * scale / sh);
-        cam.offset = vec2(
-            2.0 * (vx + vw * 0.5) / sw - 1.0,
-            1.0 - 2.0 * (vy + vh * 0.5) / sh,
-        );
-        cam.render_target = None;
+        let cam = Camera2D {
+            target: vec2(LOGICAL_W, LOGICAL_H) * 0.5,
+            zoom: vec2(2.0 * view.scale / sw, 2.0 * view.scale / sh),
+            ..Default::default()
+        };
         set_camera(&cam);
 
-        let sv = game.scene_vals();
-        let beam = scene_beam_params(&sv, &game.track, game.shake);
-        let train = scene_train_params(&sv, &game.track);
-        let glow = scene_glow_params(game, &sv);
-
+        if !Self::scene_visible(game) { return; }
         let material = match self.gfx {
             GfxMode::Med => self.mat_med.as_ref(),
             GfxMode::Ultra => self.mat_ultra.as_ref(),
             GfxMode::Eco => None,
         };
         let drawn_shader = if let Some(mat) = material {
+            let sv = game.scene_vals();
+            let beam = scene_beam_params(&sv, &game.track, game.shake);
+            let train = scene_train_params(&sv, &game.track);
+            let glow = scene_glow_params(game, &sv);
             mat.set_uniform("u_time", game.time);
-            mat.set_uniform("u_view", vec4(SCENE_Y / 960.0, PANEL_Y / 960.0, HORIZON / 960.0, 0.0));
             mat.set_uniform("u_beam", beam);
             mat.set_uniform("u_train", train);
             mat.set_uniform("u_glow", glow);
             mat.set_uniform(
                 "u_fx",
-                vec4(sv.cryo01, sv.aurora01, sv.fireworks01, sv.punch01),
+                vec4(sv.cryo01.max(0.32 * sv.front.fog), sv.aurora01, sv.fireworks01, sv.punch01),
             );
             gl_use_material(mat);
             true
@@ -921,7 +933,6 @@ fn make_post_material(ultra: bool) -> Option<Material> {
     let params = MaterialParams {
         uniforms: vec![
             UniformDesc::new("u_time", UniformType::Float1),
-            UniformDesc::new("u_view", UniformType::Float4),
             UniformDesc::new("u_beam", UniformType::Float4),
             UniformDesc::new("u_train", UniformType::Float4),
             UniformDesc::new("u_glow", UniformType::Float4),
@@ -971,13 +982,12 @@ fn world_x(s: f32, pos: f32) -> f32 {
 
 /// Позиция фар/прожектора локомотива и параметры луча.
 fn scene_beam_params(sv: &SceneVals, track: &Track, _shake: f32) -> Vec4 {
-    let nose_s = sv.pos;
-    let head_x = TRAIN_X - 10.0;
-    let head_y = rail_y(track, nose_s, sv.pos) - 46.0;
+    let lamp = car_frame(track, sv.pos, 0).map(CAR_W * 0.5 - 4.0, -51.0);
     let intensity = clamp01(0.55 + 0.45 * sv.throttle.max(if sv.demo { 0.6 } else { 0.0 }) - 0.25 * sv.brake);
-    // Дальность луча в долях ширины кадра (1.0 = 540 px).
-    let len = 0.62 + 0.18 * (sv.speed / 80.0).clamp(0.0, 1.0);
-    vec4(head_x / LOGICAL_W, head_y / LOGICAL_H, intensity, len)
+    // В шейдере расстояние от фары измеряется в логических пикселях.
+    let len = (0.62 + 0.18 * (sv.speed / 80.0).clamp(0.0, 1.0))
+        * (1.0 - 0.45 * sv.front.fog - 0.15 * sv.front.snow);
+    vec4(lamp.x / LOGICAL_W, lamp.y / LOGICAL_H, intensity, len * LOGICAL_W)
 }
 
 fn scene_train_params(sv: &SceneVals, track: &Track) -> Vec4 {
@@ -1010,53 +1020,104 @@ fn clamp01(v: f32) -> f32 {
 // Сцена (реализация ниже)
 // ---------------------------------------------------------------------------
 
+/// Время суток привязано к пройденному пути, поэтому после загрузки
+/// сохраняется фаза рассвета и положение солнца.
+#[derive(Clone, Copy)]
+struct Daylight {
+    day: f32,
+    dusk: f32,
+    sun: Vec2,
+}
+
+impl Daylight {
+    fn at(pos: f32, sv: &SceneVals) -> Self {
+        let phase = pos / crate::state::TRACK_END;
+        let altitude = -(std::f32::consts::TAU * phase).cos();
+        let level = clamp01((altitude + 0.52) / 1.26);
+        let clear = if sv.demo { 0.0 } else {
+            (1.0 - 0.75 * sv.aurora01) * (1.0 - 0.34 * sv.front.snow - 0.18 * sv.front.fog)
+        };
+        let day = level * level * (3.0 - 2.0 * level);
+        Self {
+            day: day * clear,
+            dusk: 4.0 * day * (1.0 - day) * clear * (1.0 - sv.cryo01),
+            sun: vec2(20.0 + phase * 500.0, 310.0 - 62.0 * altitude),
+        }
+    }
+
+    fn tint(self, night: u32, light: u32) -> Color {
+        mixc(rgb(night), rgb(light), self.day)
+    }
+}
+
 fn draw_scene_inner(p: &mut Painter, game: &Game, sv: &SceneVals, gfx: GfxMode) {
     let pos = sv.pos;
     let t = game.time;
     let track = &game.track;
     let demo = sv.demo;
 
-    draw_sky(p, t, pos, gfx, sv);
+    let light = Daylight::at(pos, sv);
+    draw_sky(p, t, pos, gfx, sv, light);
     draw_dome(p, t, pos, gfx);
-    draw_mountains(p, t, pos);
-    draw_ground(p, t, pos, gfx);
+    draw_mountains(p, light, pos);
+    draw_ground(p, t, pos, gfx, light);
     draw_poles_and_wires(p, track, pos);
     draw_scenery(p, track, game, sv, gfx);
+    // Дальняя насыпь растворяется в тумане раньше путевых сигналов.
+    let veil = sv.front.fog * 0.64 + sv.front.snow * 0.12;
+    if veil > 0.02 {
+        let mist = light.tint(0x58717E, 0xD8E6E5);
+        p.rect_grad_v(0.0, 110.0, LOGICAL_W, 306.0, with_a(mist, 0.0), with_a(mist, veil));
+        p.rect_grad_v(0.0, 416.0, LOGICAL_W, 192.0, with_a(mist, veil), with_a(mist, 0.0));
+    }
     draw_stations(p, track, pos, t, gfx);
     if !demo {
         // Праздничные объекты у путей: ель «Полярной Звезды», ящик с пуншем.
         draw_event_props(p, track, game, sv, gfx, t);
     }
     draw_bridges(p, track, pos, game, gfx, t);
-    draw_track(p, track, pos, sv, gfx, t);
+    draw_track(p, track, pos, sv, gfx);
     draw_ice_drifts(p, track, pos, game, gfx, t);
-    draw_foreground_back(p, track, pos, t, gfx);
+    draw_foreground_back(p, light, pos, t, gfx);
     if !demo {
         // Цветные пятна света от новогоднего салюта на снегу и полотне.
         draw_event_light(p, sv, t, gfx);
     }
     draw_train(p, track, game, sv, gfx, t, demo);
     draw_snow(p, game, sv, pos, t, gfx);
-    draw_foreground_front(p, track, pos, t, gfx);
-    let _ = HazardKind::Bridge;
-    let _ = ICE_SMASH_SPEED;
+    draw_foreground_front(p, light, pos, t, gfx);
 }
 
 // ---------------------------------------------------------------------------
 // Небо, сияние, звёзды
 // ---------------------------------------------------------------------------
 
-fn draw_sky(p: &mut Painter, t: f32, pos: f32, gfx: GfxMode, sv: &SceneVals) {
+fn draw_sky(p: &mut Painter, t: f32, pos: f32, gfx: GfxMode, sv: &SceneVals, light: Daylight) {
     // Северное сияние: 0 — обычный фон, 1 — событие «Аврора» (изумрудно-бирюзовое).
     let aur = sv.aurora01.clamp(0.0, 1.0);
-    // Основной градиент ночного неба: угольный верх -> холодная дымка у горизонта.
-    p.rect_grad_v(0.0, SCENE_Y, LOGICAL_W, 150.0, rgb(0x04060A), rgb(0x091118));
-    p.rect_grad_v(0.0, SCENE_Y + 150.0, LOGICAL_W, HORIZON - SCENE_Y - 150.0 + 16.0, rgba(0x091118, 1.0), rgb(0x172A33));
-    // Тёплая/холодная полоса у самого горизонта.
-    p.rect_grad_v(0.0, HORIZON - 54.0, LOGICAL_W, 70.0, rgba(0x52A5B8, 0.0), rgba(0x3C7C8B, 0.20));
-    p.rect_grad_v(0.0, HORIZON - 14.0, LOGICAL_W, 30.0, rgba(0xE29A3B, 0.0), rgba(0xE29A3B, 0.07));
-    // Верхняя угольная вуаль, чтобы сцена не сливалась с HUD.
-    p.rect_grad_v(0.0, SCENE_Y, LOGICAL_W, 34.0, rgba(0x050608, 0.85), rgba(0x050608, 0.0));
+    let zenith = light.tint(0x04060A, 0x234357);
+    let middle = mixc(light.tint(0x102231, 0x90B5BD), rgb(0xDF956F), light.dusk * 0.82);
+    let horizon = mixc(light.tint(0x294857, 0xD3E2E3), rgb(0xFFD090), light.dusk);
+    p.rect_grad_v(0.0, 0.0, LOGICAL_W, SCENE_Y, zenith, light.tint(0x04060A, 0x436C84));
+    p.rect_grad_v(0.0, SCENE_Y, LOGICAL_W, 150.0, light.tint(0x04060A, 0x436C84), middle);
+    p.rect_grad_v(0.0, SCENE_Y + 150.0, LOGICAL_W, HORIZON - SCENE_Y - 150.0 + 16.0, middle, horizon);
+
+    if light.day > 0.001 {
+        let sun = light.sun;
+        let visibility = (1.0 - sv.front.fog) * (1.0 - 0.8 * sv.cryo01) * (light.day * 2.8).min(1.0);
+        let gold = rgb(0xFFDEA0);
+        p.circle_grad(sun.x, sun.y, 170.0, 110.0, with_a(gold, 0.55 * visibility), with_a(gold, 0.0), 24);
+        p.circle_grad(sun.x, sun.y, 48.0, 48.0, with_a(gold, 0.84 * visibility), with_a(gold, 0.0), 20);
+        p.circle(sun.x, sun.y, 17.0, 17.0, rgba(0xFFF6D4, visibility), 24);
+        // Слои тонкой облачности проходят перед солнечным диском.
+        for i in 0..9 {
+            let x = wrap(hash2(i, 511) * 940.0 - pos * 0.065 - t * 2.2, 940.0) - 200.0;
+            let y = 170.0 + hash2(i, 512) * 150.0;
+            let w = 45.0 + 145.0 * hash2(i, 513);
+            let cloud = light.tint(0x374458, 0xD8E6EC);
+            p.circle_grad(x, y, w, w * 0.062, with_a(cloud, 0.42 * visibility), with_a(cloud, 0.0), 12);
+        }
+    }
 
     // Звёзды (детерминированные, с мерцанием).
     let stars = match gfx {
@@ -1064,14 +1125,14 @@ fn draw_sky(p: &mut Painter, t: f32, pos: f32, gfx: GfxMode, sv: &SceneVals) {
         GfxMode::Med => 56,
         GfxMode::Ultra => 76,
     };
-    for i in 0..stars {
+    for i in 0..if light.day > 0.85 { 0 } else { stars } {
         let hx = hash2(i as u32, 11);
         let hy = hash2(i as u32, 23);
         let x = hx * LOGICAL_W;
-        let y = SCENE_Y + 10.0 + hy * hy * 185.0;
+        let y = 36.0 + hy * 325.0;
         let tw = 0.55 + 0.45 * (t * (0.6 + hash2(i as u32, 31)) + hx * 9.0).sin();
         let fade = 1.0 - ((y - SCENE_Y) / 210.0).clamp(0.0, 1.0) * 0.65;
-        let a = (0.25 + 0.6 * hash2(i as u32, 41)) * tw * fade;
+        let a = (0.25 + 0.6 * hash2(i as u32, 41)) * tw * fade * (1.0 - light.day);
         let s = 0.7 + hash2(i as u32, 53) * 1.1;
         let col = if i % 7 == 0 {
             rgba(0xBFE3EA, a)
@@ -1085,6 +1146,17 @@ fn draw_sky(p: &mut Painter, t: f32, pos: f32, gfx: GfxMode, sv: &SceneVals) {
             p.rect(x - 2.0, y + s * 0.5 - 0.3, 5.0, 0.7, rgba(0xBFE3EA, a * 0.45));
             p.rect(x + s * 0.5 - 0.3, y - 2.0, 0.7, 5.0, rgba(0xBFE3EA, a * 0.45));
         }
+    }
+
+    // Холодный лунный свет за полотнами сияния.
+    let mx = 416.0 - pos * 0.014;
+    let my = 252.0;
+    let moon = (1.0 - 0.85 * sv.cryo01) * clamp01(1.0 - 3.0 * light.day);
+    p.circle_grad(mx, my, 91.0, 91.0, rgba(0xA5DFEE, 0.23 * moon), rgba(0xA5DFEE, 0.0), 36);
+    p.circle_grad(mx, my, 38.0, 38.0, rgba(0xC4E8F1, 0.34 * moon), rgba(0xC4E8F1, 0.0), 32);
+    p.circle(mx, my, 18.0, 18.0, rgba(0xCEE5E9, 0.92 * moon), 36);
+    for (dx, dy, r) in [(-7.0, 4.0, 4.0), (5.0, -6.0, 3.0), (-2.0, 9.0, 2.0)] {
+        p.circle(mx + dx, my + dy, r, r, rgba(0x668999, 0.19 * moon), 10);
     }
 
     // Северное сияние: полосы только в холодной гамме (teal/frost/emerald), без пурпура.
@@ -1105,7 +1177,7 @@ fn draw_sky(p: &mut Painter, t: f32, pos: f32, gfx: GfxMode, sv: &SceneVals) {
             0
         };
     let dome_progress = ((pos - 3400.0) / 1500.0).clamp(0.0, 1.0);
-    let strength = 0.65 + 0.35 * dome_progress + aur * 0.95;
+    let strength = (1.05 + 0.35 * dome_progress) * (1.0 - light.day).powi(3) + aur * 0.95;
     let boost = 1.0 + 0.60 * aur;
     // Палитра: обычная (teal/frost) или праздничная аврора (emerald/turquoise).
     let pal_emerald = (0.18f32, 0.90f32, 0.65f32); // #2EE6A6
@@ -1119,7 +1191,7 @@ fn draw_sky(p: &mut Painter, t: f32, pos: f32, gfx: GfxMode, sv: &SceneVals) {
         )
     };
     let tint = |c: (f32, f32, f32), a: f32| -> Color { Color::new(c.0, c.1, c.2, a.clamp(0.0, 1.0)) };
-    for r in 0..ribbons {
+    for r in 0..if strength < 0.015 { 0 } else { ribbons } {
         let rf = r as f32;
         let base_y = 238.0 + rf * 17.0 + dome_progress * 14.0 - aur * 8.0;
         let phase = rf * 1.93 + t * (0.07 + 0.05 * aur);
@@ -1487,8 +1559,8 @@ fn draw_event_props(
     // Ящик с праздничным пуншем на рельсах.
     let crate_fx = crate::events::fx_proximity(&game.run, "punch_crate", 70.0, 220.0);
     if crate_fx > 0.01 {
-        if let Some(ev) = crate::events::EVENTS.iter().find(|e| e.id == "punch_crate") {
-            let s = ev.trigger_m + 26.0;
+        if let Some(i) = crate::events::EVENTS.iter().position(|e| e.id == "punch_crate") {
+            let s = crate::events::marker(&game.run, i) + 26.0;
             let x = world_x(s, pos);
             if x > -40.0 && x < 590.0 {
                 let y = rail_y(track, s, pos) - 3.0;
@@ -1664,67 +1736,52 @@ fn ridge_y(x: f32, base: f32, amp: f32, freq: f32, off: f32, phase: f32) -> f32 
     base - amp * n.clamp(0.06, 1.05)
 }
 
-fn draw_mountains(p: &mut Painter, _t: f32, pos: f32) {
+fn draw_mountains(p: &mut Painter, light: Daylight, pos: f32) {
     // Дальний хребет.
     let base = HORIZON + 8.0;
     let amp = 132.0;
     let off = pos * 0.0012;
-    let mut pts: Vec<Vec2> = Vec::new();
+    let mut pts = [Vec2::ZERO; 52];
     let mut x = -36.0;
-    while x <= LOGICAL_W + 36.0 {
-        let y = ridge_y(x, base, amp, 0.0125, off, 1.1);
-        pts.push(vec2(x, y));
+    for pt in &mut pts {
+        *pt = vec2(x, ridge_y(x, base, amp, 0.0125, off, 1.1));
         x += 12.0;
     }
-    let mut poly = pts.clone();
-    poly.push(vec2(LOGICAL_W + 36.0, base + 26.0));
-    poly.push(vec2(-36.0, base + 26.0));
-    p.poly(&poly, rgb(0x0C1820));
-    // Снежные шапки и светлые грани дальнего хребта.
-    for i in 1..pts.len().saturating_sub(1) {
-        let cur = pts[i];
-        let prev = pts[i - 1];
-        let next = pts[i + 1];
-        if cur.y < prev.y && cur.y <= next.y {
-            let depth = base - cur.y;
-            if depth > amp * 0.52 {
-                let s = (depth / amp).clamp(0.0, 1.0);
-                let cap = 14.0 + s * 22.0;
-                p.tri(
-                    cur,
-                    vec2(cur.x - cap * 0.72, cur.y + cap),
-                    vec2(cur.x + cap * 0.14, cur.y + cap * 1.24),
-                    rgba(0x7FA6B5, 0.20 + 0.20 * s),
-                );
-                p.tri(
-                    cur,
-                    vec2(cur.x + cap * 0.14, cur.y + cap * 1.24),
-                    vec2(cur.x + cap * 0.78, cur.y + cap * 0.86),
-                    rgba(0x04090D, 0.30),
-                );
-            }
-        }
+    // Вогнутый контур нельзя заполнять веером от первой точки:
+    // диагонали перекрывают небо в лощинах. Строим склоны по сегментам.
+    let shade = light.tint(0x132533, 0x456379);
+    let lit = mixc(light.tint(0x284351, 0x91AEBB), rgb(0xAC806A), 0.48 * light.dusk);
+    let mist = light.tint(0x0D1822, 0x6B8797);
+    let snow_light = mixc(rgb(0xC1DEEF), rgb(0xFFD8A4), light.dusk);
+    for edge in pts.windows(2) {
+        let (a, b) = (edge[0], edge[1]);
+        let foot = base + 26.0;
+        let slope = ((b.y - a.y) / (b.x - a.x)).clamp(-1.0, 1.0);
+        let rock = mixc(shade, lit, 0.5 - 0.45 * slope);
+        p.quad4(a, b, vec2(b.x, foot), vec2(a.x, foot),
+            [rock, rock, mist, mist]);
+        let snow = |v: Vec2| {
+            let depth = (base - v.y - 53.0).max(0.0);
+            vec2(v.x, v.y + depth * (0.19 + 0.09 * (v.x * 0.14 + off).sin()))
+        };
+        let ice = with_a(snow_light, 0.38 - 0.23 * slope + 0.25 * light.day);
+        p.quad4(a, b, snow(b), snow(a), [ice, ice, with_a(ice, 0.04), with_a(ice, 0.04)]);
     }
 
     // Средний хребет (темнее и ниже, с более плотными снежными шапками).
     let base2 = HORIZON + 16.0;
     let amp2 = 76.0;
     let off2 = pos * 0.0065;
-    let mut pts2: Vec<Vec2> = Vec::new();
-    let mut x2 = -36.0;
-    while x2 <= LOGICAL_W + 36.0 {
-        let y = ridge_y(x2, base2, amp2, 0.019, off2, 4.2);
-        pts2.push(vec2(x2, y));
-        x2 += 13.0;
+    let mut pts2 = [Vec2::ZERO; 48];
+    for (i, pt) in pts2.iter_mut().enumerate() {
+        let x = -36.0 + i as f32 * 13.0;
+        *pt = vec2(x, ridge_y(x, base2, amp2, 0.019, off2, 4.2));
     }
-    let mut poly2 = pts2.clone();
-    poly2.push(vec2(LOGICAL_W + 36.0, base2 + 26.0));
-    poly2.push(vec2(-36.0, base2 + 26.0));
-    p.poly(&poly2, rgb(0x081016));
-    // Снег по кромке среднего хребта.
+    let near = light.tint(0x08131D, 0x354F61);
     for w in pts2.windows(2) {
         let a = w[0];
         let b = w[1];
+        p.quad(a, b, vec2(b.x, base2 + 26.0), vec2(a.x, base2 + 26.0), near);
         p.quad4(
             a,
             b,
@@ -1758,11 +1815,17 @@ fn bridge_near(hazards: &[crate::state::Hazard], s: f32, pad: f32) -> bool {
     })
 }
 
-fn draw_ground(p: &mut Painter, t: f32, pos: f32, gfx: GfxMode) {
-    // Снежное поле: холодный сумрак, без яркого белого.
-    p.rect_grad_v(0.0, HORIZON + 8.0, LOGICAL_W, 150.0, rgb(0x0D1920), rgb(0x172730));
-    p.rect_grad_v(0.0, HORIZON + 158.0, LOGICAL_W, 122.0, rgb(0x172730), rgb(0x1C2E37));
-    p.rect_grad_v(0.0, HORIZON + 280.0, LOGICAL_W, PANEL_Y - HORIZON - 272.0, rgb(0x1C2E37), rgb(0x0C161C));
+fn draw_ground(p: &mut Painter, t: f32, pos: f32, gfx: GfxMode, light: Daylight) {
+    let far = light.tint(0x0D1920, 0x8FAAB5);
+    let flat = light.tint(0x172730, 0x72909E);
+    let bank = light.tint(0x1C2E37, 0x517282);
+    p.rect_grad_v(0.0, HORIZON + 8.0, LOGICAL_W, 150.0, far, flat);
+    p.rect_grad_v(0.0, HORIZON + 158.0, LOGICAL_W, 122.0, flat, bank);
+    p.rect_grad_v(0.0, HORIZON + 280.0, LOGICAL_W, PANEL_Y - HORIZON - 272.0, bank, light.tint(0x0C161C, 0x2F4853));
+    if light.dusk > 0.01 {
+        p.circle_grad(light.sun.x, HORIZON + 15.0, 136.0, 175.0,
+            rgba(0xFFD691, 0.40 * light.dusk), rgba(0xFFD691, 0.0), 18);
+    }
     // Дальняя дымка над снегом.
     p.rect_grad_v(0.0, HORIZON + 6.0, LOGICAL_W, 60.0, rgba(0x52A5B8, 0.12), rgba(0x52A5B8, 0.0));
 
@@ -1835,6 +1898,7 @@ fn draw_wheel(
     gfx: GfxMode,
 ) {
     let cy = -r - 0.1;
+    p.circle_xf(xf, cx, cy, r + 0.65, r + 0.65, rgb(0x597281), 14);
     p.circle_xf(xf, cx, cy, r, r, rgb(0x070B0E), 14);
     p.circle_xf(xf, cx, cy, r * 0.74, r * 0.74, rgb(0x17232A), 12);
     p.circle_xf(xf, cx, cy, r * 0.56, r * 0.56, rgb(0x0C1318), 10);
@@ -1881,8 +1945,8 @@ fn draw_wheels_and_bogies(
         draw_wheel(p, xf, left + 13.0, 5.4, angle * 1.55, true, gfx);
         let dr = 8.4f32;
         let cy = -dr - 0.1;
-        let d1x = right - 31.0;
-        let d2x = right - 13.0;
+        let d1x = right - 41.0;
+        let d2x = right - 23.0;
         draw_wheel(p, xf, d1x, dr, angle, true, gfx);
         draw_wheel(p, xf, d2x, dr, angle, true, gfx);
 
@@ -1911,11 +1975,11 @@ fn draw_wheels_and_bogies(
         p.line(b.x, b.y - 0.5, c.x, c.y - 0.5, 0.6, rgba(0xEEF6FA, 0.55));
 
         // Направляющая ползуна, шток поршня и цилиндр.
-        p.rect_xf(xf, right - 12.0, cy - 4.4, 11.5, 1.2, rgb(0x2C3B45));
-        p.rect_xf(xf, right - 12.0, cy + 3.2, 11.5, 1.2, rgb(0x2C3B45));
+        p.rect_xf(xf, right - 16.0, cy - 4.4, 13.5, 1.2, rgb(0x2C3B45));
+        p.rect_xf(xf, right - 16.0, cy + 3.2, 13.5, 1.2, rgb(0x2C3B45));
         p.rect_xf(xf, cross_x - 2.4, cy - 2.6, 4.8, 5.2, rgb(0x1E2D36));
         p.line_xf_helper(xf, cross_x + 2.4, cy, right - 1.5, cy, 1.8, rgba(0xD3E0E7, 0.82));
-        p.rect_xf(xf, right - 3.0, cy - 4.6, 4.5, 9.2, rgb(0x16252D));
+        p.rect_xf_grad_v(xf, right - 4.5, cy - 4.6, 5.5, 9.2, rgb(0x637780), rgb(0x16252D));
 
         // Латунные пальцы кривошипов и ползуна.
         p.circle(a.x, a.y, 2.2, 2.2, rgb(0x2A2014), 8);
@@ -2048,20 +2112,28 @@ fn draw_car(
 ) {
     let top = -65.0f32;
     let bot = -17.0f32;
-    let hull01 = if sv.demo {
+    let fault = [Fault::Engine, Fault::Boiler, Fault::Coach, Fault::Freight][idx];
+    let broken = !sv.demo && game.run.broken(fault);
+    let hull01 = if broken {
+        0.43
+    } else if sv.demo {
         1.0
     } else {
         (game.run.hull / game.run.max_hull().max(1.0)).clamp(0.0, 1.0)
     };
     let heat01 = if sv.demo { 0.72 } else { (game.run.heat / 100.0).clamp(0.0, 1.0) };
     let press01 = if sv.demo { 0.6 } else { (game.run.pressure / 100.0).clamp(0.0, 1.0) };
-    let speed01 = (sv.speed / 80.0).clamp(0.0, 1.0);
+    let loco = if sv.demo { game.book.preferences.loco } else { game.run.loco };
 
     // Колёса и тележки (позади корпуса).
     draw_wheels_and_bogies(p, xf, left, right, idx, wheel_angle, gfx);
 
     // Цвета корпуса по типу вагона.
     let (top_col, bot_col, roof_col) = match idx {
+        0 if loco == 3 => (rgb(0x577782), rgb(0x273440), rgb(0x657D82)),
+        0 if loco == 4 => (rgb(0x416355), rgb(0x172C24), rgb(0x344439)),
+        0 if loco == 1 => (rgb(0x894630), rgb(0x311D19), rgb(0x45332C)),
+        0 if loco == 2 => (rgb(0x277488), rgb(0x15303F), rgb(0x344A52)),
         0 => (rgb(0x344955), rgb(0x17252D), rgb(0x1F303A)),
         1 => (rgb(0x32383C), rgb(0x171C20), rgb(0x1D252A)),
         2 => (rgb(0x243943), rgb(0x101D24), rgb(0x192A33)),
@@ -2334,8 +2406,94 @@ fn draw_car(
     // Крыша со снегом (общая для всех вагонов).
     draw_roof(p, xf, left, right, top, roof_col, gfx);
 
-    // Морозный иней по верхней кромке борта.
-    if gfx != GfxMode::Eco {
+    // Наружные элементы отличают модели даже в сумерках.
+    if idx == 0 && loco == 1 {
+        p.poly_xf(xf, &[(right - 3.0, -36.0), (right + 7.0, -30.0),
+            (right + 17.0, -4.0), (right - 3.0, -13.0)], rgb(0x6A3826));
+        p.line_xf_helper(xf, right + 6.0, -30.0, right + 16.0, -5.0, 3.0, rgb(0xAFC2CA));
+        for k in 0..3 {
+            let x = right - 2.0 + 4.0 * k as f32;
+            p.line_xf_helper(xf, x, -16.0, x + 3.0, -22.0, 2.0, C_WARM);
+        }
+    } else if idx == 0 && loco == 2 {
+        p.poly_xf(xf, &[(left + 6.0, -32.0), (right - 5.0, -41.0),
+            (right + 11.0, -18.0), (right - 5.0, -32.0)], rgb(0xB8E0DF));
+        p.line_xf_helper(xf, left + 7.0, -28.0, right - 7.0, -31.0, 1.5, C_FROST);
+    }
+
+    if idx == 0 && loco == 3 {
+        for n in 0..4 {
+            let x = left + 5.0 + n as f32 * 5.0;
+            p.rect_xf(xf, x, top + 4.0, 3.0, 32.0, rgb(0xA7C3C7));
+        }
+        p.poly_xf(xf, &[(right - 3.0, -28.0), (right + 15.0, -8.0), (right - 5.0, -10.0)], rgb(0x61788C));
+    } else if idx == 0 && loco == 4 {
+        for i in [12.0, 23.0] {
+            p.rect_xf(xf, left + i, -83.0, 7.0, 15.0, rgb(0x23372D));
+            p.rect_xf(xf, left + i - 1.0, -84.0, 9.0, 3.0, C_BRASS);
+        }
+        p.line_xf_helper(xf, left + 4.0, top + 6.0, right - 1.0, top + 6.0, 2.5, C_BRASS);
+    }
+    let paint = if sv.demo { game.book.preferences.paint } else { game.run.paint };
+    if paint != 0 {
+        let ink = if paint == 1 { rgb(0xE96D31) } else { rgb(0x92DDDF) };
+        p.rect_xf(xf, left + 2.0, bot - 6.0, CAR_W - 4.0, 4.0, ink);
+        for step in 0..3 {
+            let x = left + 5.0 + step as f32 * 7.0;
+            p.line_xf_helper(xf, x, bot - 6.0, x + 5.0, bot - 14.0, 3.2, ink);
+        }
+    }
+    if !sv.demo {
+        let upgrades = game.run.upgrades;
+        // Навесное оборудование по уровням: паропроводы, теплообменники,
+        // зимние ставни и усиленные панели грузового вагона.
+        let count = [upgrades.engine, upgrades.reactor, upgrades.insulation, upgrades.hull][idx];
+        for level in 0..count {
+            let step = level as f32;
+            match idx {
+                0 => {
+                    let x = left + 29.0 + 5.0 * step;
+                    p.rect_xf(xf, x, -68.0, 3.5, 29.0, rgb(0x75442C));
+                    p.rect_xf(xf, x, -68.0, 1.5, 29.0, rgb(0xE6B074));
+                    p.rect_xf(xf, x - 1.0, -69.0, 5.5, 3.5, C_BRASS);
+                }
+                1 => {
+                    let x = left + 10.0 + 11.0 * step;
+                    p.rect_xf_grad_v(xf, x, -82.0, 9.0, 14.0, rgb(0x586D7B), rgb(0x182731));
+                    p.rect_xf(xf, x, -80.0, 9.0, 2.0, C_WARM);
+                    p.rect_xf(xf, x, -83.0, 9.0, 2.0, C_SNOW);
+                }
+                2 => {
+                    let x = left + 17.0 + 17.0 * step;
+                    p.rect_xf(xf, x, -60.0, 16.0, 6.0, rgb(0x9F6036));
+                    p.rect_xf(xf, x, -59.0, 16.0, 1.0, C_WARM);
+                    p.rect_xf(xf, x, -36.0, 16.0, 6.0, rgb(0x8F5636));
+                }
+                _ => {
+                    let x = left + 7.0 + 20.0 * step;
+                    p.rect_xf_grad_v(xf, x, -42.0, 19.0, 19.0, rgb(0x667E8A), rgb(0x2C414A));
+                    p.rect_xf(xf, x + 1.0, -41.0, 17.0, 1.0, C_SNOW);
+                    for dx in [3.0, 15.0] {
+                        p.rect_xf(xf, x + dx, -29.0, 2.0, 2.0, C_WARM);
+                    }
+                }
+            }
+        }
+    }
+
+    // Иней на стыках нарастает по мере потери тепла.
+    let frost = clamp01((0.62 - heat01) / 0.56 + sv.cryo01 * 0.24);
+    if frost > 0.01 {
+        let ice = rgb(0xB9E8F2);
+        p.rect_xf_grad_v(xf, left + 2.0, top, CAR_W - 4.0, 35.0, with_a(ice, frost * 0.6), with_a(ice, 0.0));
+        p.rect_xf_grad_v(xf, left + 2.0, bot - 15.0, CAR_W - 4.0, 15.0, with_a(ice, 0.0), with_a(ice, frost * 0.38));
+        for i in 0..9 {
+            let x = left + 3.0 + i as f32 * 7.7;
+            let h = (5.0 + hash2(i + idx as u32 * 11, 654) * 24.0) * frost;
+            p.poly_xf(xf, &[(x, top), (x + 6.0, top), (x + 2.0, top + h)], with_a(ice, frost * 0.76));
+            p.line_xf_helper(xf, x + 1.0, top, x + 2.0, top + h, 1.0, with_a(WHITE, frost * 0.65));
+        }
+    } else if gfx != GfxMode::Eco {
         for k in 0..3 {
             let fx = left + 16.0 + k as f32 * 21.0;
             p.poly_xf(xf, &[(fx, top + 1.0), (fx + 5.0, top + 1.0), (fx + 2.5, top + 5.2)], rgba(0xC7E1EA, 0.42));
@@ -2343,8 +2501,18 @@ fn draw_car(
     }
 
     // Повреждения корпуса (царапины, пробоины) при низкой прочности.
-    if hull01 < 0.72 {
-        let dmg = ((0.72 - hull01) / 0.72).clamp(0.0, 1.0);
+    if hull01 < 0.92 {
+        let dmg = (0.92 - hull01) / 0.92;
+        if hull01 < 0.5 {
+            // Зазубренный разрыв с обнажёнными кромками листа.
+            let x = left + if idx % 2 == 0 { 32.0 } else { 12.0 };
+            let y = -44.0 + idx as f32 * 2.0;
+            p.circle_xf_grad(xf, x, y, 21.0, 19.0, rgba(0x020507, 0.88), rgba(0x020507, 0.0), 8);
+            p.poly_xf(xf, &[(x - 6.0, y - 8.0), (x + 5.0, y - 4.0),
+                (x + 9.0, y + 4.0), (x - 4.0, y + 9.0)], rgb(0x080A0D));
+            p.line_xf_helper(xf, x - 4.0, y + 9.0, x + 9.0, y + 4.0, 1.7, rgb(0xA78265));
+            p.line_xf_helper(xf, x - 6.0, y - 8.0, x - 10.0, y - 16.0, 1.6, rgb(0x101214));
+        }
         let count = 2 + (dmg * 4.0) as usize;
         for k in 0..count {
             let sx = left + 10.0 + hash2((idx as u32) * 13 + k as u32, 251) * (right - left - 22.0);
@@ -2358,6 +2526,17 @@ fn draw_car(
         }
     }
 
+    if broken {
+        let x = right - 9.0;
+        let light = 0.65 + 0.3 * (t * 4.0).sin();
+        p.rect_xf(xf, x, -36.0, 5.5, 6.0, rgb(0xFF6941));
+        draw_window_glow(p, xf, x, -33.0, 17.0, 17.0, rgb(0xFF5929), light, gfx);
+    }
+    if !sv.demo && idx == 0 && game.run.broken(Fault::Brakes) {
+        for x in [left + 12.0, right - 12.0] {
+            draw_window_glow(p, xf, x, -10.0, 15.0, 9.0, rgb(0xFF510D), 0.66, gfx);
+        }
+    }
     // Сцепка с соседним вагоном слева (вагоны сзади).
     if idx < 3 {
         let gx = left - CAR_GAP - 1.0;
@@ -2365,7 +2544,16 @@ fn draw_car(
         p.circle_xf(xf, left - CAR_GAP * 0.5, -22.5, 2.0, 2.0, rgb(0x8C744B), 8);
         p.line_xf_helper(xf, gx, -25.0, gx + CAR_GAP + 2.5, -25.0, 0.9, rgba(0xB7CDD9, 0.25));
     }
-    let _ = speed01;
+}
+
+/// Наклон каждого вагона по высотам рельса под его тележками.
+/// На переломе уклона хвост состава не должен повисать над путями.
+fn car_frame(track: &Track, pos: f32, index: usize) -> Xf {
+    let offset = CAR_W * 0.5 + index as f32 * (CAR_W + CAR_GAP);
+    let half = CAR_W * 0.5 - if index == 0 { 13.0 } else { 15.0 };
+    let front = rail_y(track, pos - (offset - half) / PX_PER_M, pos);
+    let rear = rail_y(track, pos - (offset + half) / PX_PER_M, pos);
+    Xf::new(TRAIN_X - offset, (front + rear) * 0.5, (front - rear).atan2(half * 2.0))
 }
 
 fn draw_train(
@@ -2378,57 +2566,42 @@ fn draw_train(
     demo: bool,
 ) {
     let pos = sv.pos;
-    let nose_x = TRAIN_X - TRAIN_MID_X;
-    let mid_s = pos - nose_x / PX_PER_M;
-    let ymid = rail_y(track, mid_s, pos);
-    let slope = (RAIL_Y - ymid) / nose_x;
-    let rot = slope.atan();
-    let xf = Xf::new(TRAIN_MID_X, ymid, rot);
-    // Угол поворота колёс синхронизирован со скоростью: dθ/dt = -1.35 * v / 3.6.
-    let angle = -pos * 1.35;
-
-    // --- Падающая тень состава на снег ---
-    p.poly(
-        &[
-            vec2(TRAIN_MID_X - nose_x - 62.0, ymid + 3.0),
-            vec2(TRAIN_MID_X + nose_x + 12.0, ymid + 9.0 + slope * nose_x),
-            vec2(TRAIN_MID_X + nose_x + 34.0, ymid + 23.0 + slope * nose_x),
-            vec2(TRAIN_MID_X - nose_x - 80.0, ymid + 21.0),
-        ],
-        rgba(0x010305, 0.44),
-    );
-    for i in 0..CAR_COUNT {
-        let right = nose_x - i as f32 * (CAR_W + CAR_GAP);
-        let left = right - CAR_W;
-        let c = xf.map((left + right) * 0.5, 4.0);
-        p.circle(c.x - 5.0, c.y + 7.0, 38.0, 5.2, rgba(0x010305, 0.42), 12);
-    }
-
-    // --- Вагоны (сзади вперёд: Грузовой -> Жилой -> Реактор -> Локомотив) ---
+    let nose_x = CAR_W * 0.5;
+    let xf = car_frame(track, pos, 0);
+    // Пройденная по экрану длина дуги равна пути состава.
+    let angle = pos * PX_PER_M / 8.4;
     for i in (0..CAR_COUNT).rev() {
-        let right = nose_x - i as f32 * (CAR_W + CAR_GAP);
-        let left = right - CAR_W;
-        draw_car(p, &xf, left, right, i, game, sv, gfx, t, angle);
+        let car = car_frame(track, pos, i);
+        p.circle_grad(car.ox - 6.0, car.oy + 11.0, 54.0, 11.0,
+            rgba(0x010305, 0.76), rgba(0x010305, 0.0), 12);
+        draw_car(p, &car, -nose_x, nose_x, i, game, sv, gfx, t, angle);
     }
 
     // --- Дым из трубы локомотива ---
-    let stack = xf.map(nose_x - 20.5, -83.0 + 1.0);
+    let stack = xf.map(nose_x - 18.5, -82.0);
     let boost = if demo { 0.7 } else { sv.throttle };
     let puffs = match gfx {
         GfxMode::Eco => 5usize,
         GfxMode::Med => 8,
         GfxMode::Ultra => 11,
     };
+    let drift = 25.0 + sv.speed * 1.62;
+    let plume = mixc(rgb(0x93B1BD), rgb(0xCEDCE4), 0.25 + 0.5 * boost);
     for k in 0..puffs {
         let fk = k as f32;
-        let ph = wrap(t * (0.34 + 0.22 * boost) + fk / puffs as f32, 1.0);
-        let drift = 30.0 + 70.0 * ph;
-        let px = stack.x - drift + (t * 1.3 + fk * 2.1).sin() * (3.0 + ph * 8.0);
-        let py = stack.y - ph * (46.0 + 26.0 * boost) - ph * ph * 16.0;
-        let r = 5.0 + ph * 18.0;
-        let alpha = (1.0 - ph) * (0.20 + 0.14 * boost) + 0.02;
-        let col = mixc(rgb(0x8CA3AE), rgb(0x303C43), if demo { 0.35 } else { 0.75 - 0.45 * boost });
-        p.circle_grad(px, py, r, r * 0.86, with_a(col, alpha), with_a(col, 0.0), 10);
+        // Не умножаем время на текущую тягу: иначе при каждом нажатии
+        // педали все облака перескакивают в другую фазу.
+        let ph = wrap(t * 0.50 + fk / puffs as f32, 1.0);
+        let px = stack.x - drift * ph * ph + (t * 1.3 + fk * 2.1).sin() * ph * 8.0;
+        let py = stack.y - ph * (60.0 + 24.0 * boost);
+        let r = 6.0 + ph * 22.0;
+        let alpha = (1.0 - ph) * (0.28 + 0.30 * boost);
+        p.circle_grad(px, py, r * (1.0 + 0.65 * ph), r, with_a(plume, alpha), with_a(plume, 0.0), 10);
+        if gfx != GfxMode::Eco {
+            let edge = px + (t * 1.1 + fk).cos() * r * 0.5;
+            p.circle_grad(edge, py - r * 0.45, r * 0.82, r * 0.64,
+                rgba(0xE3F0F6, alpha * 0.62), rgba(0xE3F0F6, 0.0), 8);
+        }
     }
 
     // --- Пар из выхлопной трубы реактора при высоком давлении ---
@@ -2438,7 +2611,7 @@ fn draw_train(
         game.run.valve_blow || game.run.fx_vent > 0.0 || sv.pressure > 86.0
     };
     if venting {
-        let reactor_vent = xf.map(nose_x - (CAR_W + CAR_GAP) - 18.5, -74.0);
+        let reactor_vent = car_frame(track, pos, 1).map(nose_x - 18.5, -74.0);
         let n = if gfx == GfxMode::Eco { 3 } else { 6 };
         for k in 0..n {
             let fk = k as f32;
@@ -2524,7 +2697,7 @@ fn draw_stack_sparks(
     if high <= 0.01 {
         return;
     }
-    let stack = xf.map(nose_x - 20.5, -84.0);
+    let stack = xf.map(nose_x - 18.5, -84.0);
     // Тёплое свечение у среза трубы.
     p.circle_grad(
         stack.x,
@@ -2586,9 +2759,24 @@ fn draw_sparks(
         GfxMode::Med => 7,
         GfxMode::Ultra => 16,
     };
-    // Искры из-под колёс на скорости.
+    // При торможении яркие следы с обеих ведущих осей.
+    let braking = clamp01((sv.brake - 0.35) * 1.8) * clamp01(sv.speed / 22.0);
     let speed01 = (sv.speed / 80.0).clamp(0.0, 1.0);
-    if spark_count > 0 && (speed01 > 0.12 || gfx == GfxMode::Ultra) {
+    if braking > 0.01 {
+        for axle in [23.0, 41.0] {
+            let at = xf.map(nose_x - axle, -1.0);
+            p.circle_grad(at.x, at.y, 18.0, 6.0, rgba(0xFF982F, 0.68 * braking), rgba(0xFF982F, 0.0), 8);
+            for k in 0..(3 + spark_count / 2) {
+                let key = k as u32 + axle as u32;
+                let ph = wrap(t * (2.5 + hash2(key, 274)) + hash2(key, 275), 1.0);
+                let x = at.x - ph * (30.0 + hash2(key, 276) * 84.0);
+                let y = at.y + ph * (22.0 * ph - 34.0 * hash2(key, 277));
+                let c = mixc(rgb(0xFFF6B7), rgb(0xFF651C), ph);
+                p.line(x, y, x - 9.0, y + 4.0 * ph - 1.0, 1.35, with_a(c, braking * (1.0 - ph)));
+            }
+        }
+    }
+    if spark_count > 0 && speed01 > 0.12 && braking < 0.2 {
         for k in 0..spark_count {
             let h1 = hash2(k as u32, 281);
             let h2 = hash2(k as u32, 282);
@@ -2633,8 +2821,6 @@ fn draw_sparks(
             let y = oy + a.sin() * sp * prog * 0.8 + 50.0 * prog * prog;
             let sz = (1.6 + hash2(u, 293) * 3.6) * (0.5 + k * 0.5);
             let col = if i % 3 == 0 { rgba(0xFFE8B4, k) } else { rgba(0xB9E1EC, k * 0.9) };
-            let p1 = xf.map(0.0, 0.0); // не используется, оставлено для единообразия
-            let _ = p1;
             if i % 2 == 0 {
                 p.poly(&[vec2(x, y - sz), vec2(x - sz, y + sz * 0.7), vec2(x + sz, y + sz * 0.6)], col);
             } else {
@@ -2673,15 +2859,18 @@ fn draw_sparks(
 
 fn draw_snow(p: &mut Painter, _game: &Game, sv: &SceneVals, pos: f32, t: f32, gfx: GfxMode) {
     // Крио-шторм: плотнее снег, сильнее ветер, ниже видимость.
-    let cryo = sv.cryo01.clamp(0.0, 1.0);
+    let cryo = sv.cryo01.max(0.88 * smoothstep(0.5, 1.0, sv.front.snow));
     let (base_count, base_wind) = match gfx {
         GfxMode::Eco => (26usize, 1.0f32),
         GfxMode::Med => (70, 1.45),
         GfxMode::Ultra => (176, 2.05),
     };
-    let count = base_count + (base_count as f32 * 0.55 * cryo) as usize;
-    let wind_mul = base_wind * (1.0 + 0.75 * cryo);
-    let fall_mul = 1.0 + 0.5 * cryo;
+    let density = (0.12 + sv.front.snow * 2.4).min(1.0).max(cryo);
+    let particles = base_count as f32 * (density + 0.55 * cryo);
+    let count = particles.ceil() as usize;
+    // Отдельный быстрый слой в бурю, без скачка обычных снежинок.
+    let gust = t * 1.75;
+    let squall = 0.5 + 0.5 * gust.cos();
     // Порывы метели в ULTRA: полупрозрачные полосы позёмки.
     if gfx == GfxMode::Ultra {
         for k in 0..4 {
@@ -2693,7 +2882,7 @@ fn draw_snow(p: &mut Painter, _game: &Game, sv: &SceneVals, pos: f32, t: f32, gf
                 vec2(x + 260.0, y - 10.0),
                 vec2(x + 260.0, y + 4.0),
                 vec2(x, y + 6.0),
-                [rgba(0xBFDCE6, 0.0), rgba(0xBFDCE6, 0.07), rgba(0xBFDCE6, 0.07), rgba(0xBFDCE6, 0.0)],
+                [rgba(0xBFDCE6, 0.0), rgba(0xBFDCE6, 0.07 * density), rgba(0xBFDCE6, 0.07 * density), rgba(0xBFDCE6, 0.0)],
             );
         }
     }
@@ -2703,8 +2892,9 @@ fn draw_snow(p: &mut Painter, _game: &Game, sv: &SceneVals, pos: f32, t: f32, gf
         let by = hash2(u, 302);
         let sp = 0.55 + hash2(u, 303) * 0.95;
         let sway = 18.0 * (t * (0.6 + sp * 0.5) + i as f32 * 1.37).sin();
-        let x = wrap(bx * 640.0 - t * (52.0 + sp * 72.0) * wind_mul - pos * 1.7 * sp + sway, 640.0) - 50.0;
-        let y = SCENE_Y + wrap(by * 562.0 + t * fall_mul * (22.0 + 62.0 * sp) + 8.0 * (t + i as f32 * 0.7).sin(), 562.0);
+        let wind = base_wind * if i < base_count { 1.0 } else { 1.85 };
+        let x = wrap(bx * 640.0 - t * (52.0 + sp * 72.0) * wind - pos * 1.7 * sp + sway - 48.0 * cryo * gust.sin(), 640.0) - 50.0;
+        let y = 54.0 + wrap(by * 820.0 + t * (22.0 + 62.0 * sp) + 8.0 * (t + i as f32 * 0.7).sin(), 820.0);
         if x < -14.0 || x > LOGICAL_W + 14.0 {
             continue;
         }
@@ -2714,7 +2904,8 @@ fn draw_snow(p: &mut Painter, _game: &Game, sv: &SceneVals, pos: f32, t: f32, gf
             GfxMode::Ultra => 1.16,
         };
         let r = (0.65 + hash2(u, 304) * 1.45) * size_mul;
-        let alpha = 0.20 + 0.62 * hash2(u, 305);
+        let alpha = (0.20 + 0.62 * hash2(u, 305)) * (1.0 + cryo * squall * 0.30)
+            * (particles - i as f32).min(1.0) * (0.35 + 0.65 * density);
         let col = with_a(mixc(C_SNOW, C_FROST, hash2(u, 306) * 0.55), alpha);
         let gust = 0.75 + 0.25 * (t * (1.2 + sp) + i as f32).sin();
         match gfx {
@@ -2730,7 +2921,7 @@ fn draw_snow(p: &mut Painter, _game: &Game, sv: &SceneVals, pos: f32, t: f32, gf
             }
             GfxMode::Ultra => {
                 if i % 3 == 0 {
-                    let len = 8.0 + sp * 14.0;
+                    let len = 8.0 + sp * (14.0 + 16.0 * cryo * squall);
                     p.line(x, y, x - len, y + len * 0.32, r * 0.95, with_a(col, alpha * 0.72 * gust));
                     p.circle(x, y, r * 0.75, r * 0.75, with_a(col, alpha * 0.8), 6);
                 } else {
@@ -2775,13 +2966,13 @@ fn draw_snow(p: &mut Painter, _game: &Game, sv: &SceneVals, pos: f32, t: f32, gf
         for k in 0..4 {
             let fk = k as f32;
             let y = 270.0 + fk * 104.0 + (t * 0.7 + fk * 1.9).sin() * 14.0;
-            let x = wrap(t * (120.0 + fk * 34.0) + fk * 190.0, 900.0) - 180.0;
+            let x = wrap(-t * (120.0 + fk * 34.0) + fk * 190.0, 960.0) - 330.0;
             p.circle_grad(
                 x + 120.0,
                 y,
                 190.0,
                 80.0,
-                rgba(0xC7DAE2, 0.24 * cryo),
+                rgba(0xC7DAE2, (0.14 + 0.21 * squall) * cryo),
                 rgba(0xC7DAE2, 0.0),
                 14,
             );
@@ -2795,14 +2986,15 @@ fn draw_snow(p: &mut Painter, _game: &Game, sv: &SceneVals, pos: f32, t: f32, gf
         for k in 0..streaks {
             let uk = k as u32 + 900;
             let yy = SCENE_Y + wrap(hash2(uk, 331) * 562.0 + t * 40.0, 562.0);
-            let xx = wrap(hash2(uk, 332) * 760.0 - t * (360.0 + k as f32 * 40.0) + pos * 3.0, 760.0) - 80.0;
+            let xx = wrap(hash2(uk, 332) * 760.0 - t * (360.0 + k as f32 * 40.0) - pos * 3.0, 760.0) - 80.0;
             let len = 34.0 + hash2(uk, 333) * 46.0;
             p.line(xx, yy, xx - len, yy + len * 0.22, 1.4, rgba(0xE3F1F6, 0.28 * cryo));
         }
     }
 }
 
-fn draw_foreground_back(p: &mut Painter, _track: &Track, pos: f32, t: f32, gfx: GfxMode) {
+fn draw_foreground_back(p: &mut Painter, light: Daylight, pos: f32, t: f32, gfx: GfxMode) {
+    let crest = light.tint(0x15242C, 0x4E7081);
     let scroll = pos * PX_PER_M * 0.62;
     let steps = if gfx == GfxMode::Eco { 14 } else { 20 };
     let mut prev: Option<Vec2> = None;
@@ -2816,7 +3008,7 @@ fn draw_foreground_back(p: &mut Painter, _track: &Track, pos: f32, t: f32, gfx: 
                 vec2(x, y),
                 vec2(x, PANEL_Y + 14.0),
                 vec2(pv.x, PANEL_Y + 14.0),
-                [rgb(0x15242C), rgb(0x15242C), rgb(0x070D11), rgb(0x070D11)],
+                [crest, crest, rgb(0x070D11), rgb(0x070D11)],
             );
             p.line(pv.x, pv.y, x, y, 1.5, rgba(0x9FBDCA, 0.32));
         }
@@ -2835,7 +3027,8 @@ fn draw_foreground_back(p: &mut Painter, _track: &Track, pos: f32, t: f32, gfx: 
     }
 }
 
-fn draw_foreground_front(p: &mut Painter, _track: &Track, pos: f32, t: f32, gfx: GfxMode) {
+fn draw_foreground_front(p: &mut Painter, light: Daylight, pos: f32, t: f32, gfx: GfxMode) {
+    let crest = light.tint(0x101C23, 0x385466);
     let scroll = pos * PX_PER_M * 1.05;
     let steps = if gfx == GfxMode::Eco { 10 } else { 16 };
     let mut prev: Option<Vec2> = None;
@@ -2847,20 +3040,21 @@ fn draw_foreground_front(p: &mut Painter, _track: &Track, pos: f32, t: f32, gfx:
             p.quad4(
                 pv,
                 vec2(x, y),
-                vec2(x, PANEL_Y + 16.0),
-                vec2(pv.x, PANEL_Y + 16.0),
-                [rgb(0x101C23), rgb(0x101C23), rgb(0x04080B), rgb(0x04080B)],
+                vec2(x, PANEL_Y + 175.0),
+                vec2(pv.x, PANEL_Y + 175.0),
+                [crest, crest, rgb(0x04080B), rgb(0x04080B)],
             );
             p.line(pv.x, pv.y, x, y, 1.8, rgba(0xB4D0DB, 0.34));
         }
         prev = Some(vec2(x, y));
     }
+    p.rect_grad_v(0.0, 710.0, LOGICAL_W, 164.0, rgba(0x070C12, 0.0), rgb(0x070C12));
     // Искры снега на переднем сугробе.
     if gfx != GfxMode::Eco {
         for k in 0..14u32 {
             let wx = hash2(k, 411) * 600.0;
             let x = wrap(wx - scroll, 600.0) - 30.0;
-            let y = 715.0 + hash2(k, 412) * 11.0;
+            let y = 715.0 + hash2(k, 412) * 60.0;
             let tw = 0.4 + 0.6 * (t * (1.5 + hash2(k, 413) * 2.0) + k as f32).sin().abs();
             p.rect(x, y, 1.4, 1.4, rgba(0xD7EDF5, 0.55 * tw));
         }
@@ -3172,6 +3366,108 @@ fn draw_scenery(p: &mut Painter, track: &Track, game: &Game, sv: &SceneVals, gfx
 // Станции: дома, перроны, фонари
 // ---------------------------------------------------------------------------
 
+/// Номера платформ и реальные ограничения на мостах. Цифры из сегментов
+/// идут в тот же буфер геометрии, что и фонари и щиты.
+fn enamel_number(p: &mut Painter, x: f32, y: f32, n: u8, color: Color) {
+    let masks = [0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f];
+    for (dx, digit) in [(-5.5, n / 10), (5.5, n % 10)] {
+        let bits = masks[digit as usize];
+        for (i, (a, b, c, d)) in [
+            (-3., -6., 3., -6.), (3., -6., 3., 0.), (3., 0., 3., 6.),
+            (-3., 6., 3., 6.), (-3., 0., -3., 6.), (-3., -6., -3., 0.),
+            (-3., 0., 3., 0.),
+        ].iter().copied().enumerate() {
+            if bits & (1 << i) != 0 {
+                p.line(x + dx + a, y + b, x + dx + c, y + d, 1.8, color);
+            }
+        }
+    }
+}
+
+fn station_landmark(p: &mut Painter, x: f32, y: f32, idx: usize, t: f32) {
+    if !(-120.0..660.0).contains(&x) { return; }
+    let iron = rgb(0x11212D);
+    let steel = rgb(0x3E5967);
+    match idx {
+        0 => {
+            // Угольный бункер на опорах с наклонным конвейером.
+            for dx in [-23.0, 19.0] {
+                p.rect(x + dx, y - 101.0, 5.0, 101.0, iron);
+            }
+            p.line(x - 97.0, y - 74.0, x - 14.0, y - 142.0, 10.0, iron);
+            p.line(x - 97.0, y - 79.0, x - 14.0, y - 147.0, 2.0, C_SNOW);
+            p.quad(vec2(x-29., y-111.), vec2(x+29., y-111.), vec2(x+7., y-81.), vec2(x-7., y-81.), iron);
+            p.rect_grad_v(x - 29.0, y - 144.0, 58.0, 36.0, steel, iron);
+            for i in 0..5 {
+                p.rect(x - 27.0 + i as f32 * 13.0, y - 142.0, 2.0, 32.0, iron);
+            }
+            p.rect(x - 31.0, y - 146.0, 62.0, 4.0, C_SNOW);
+            p.rect(x - 29.0, y - 114.0, 58.0, 3.0, C_BRASS);
+        }
+        1 => {
+            // Кран ремонтного депо.
+            for dx in [-22.0, 94.0] {
+                p.rect(x + dx, y - 144.0, 8.0, 144.0, iron);
+                p.line(x + dx + 4.0, y - 101.0, x + dx + if dx < 0.0 { 36.0 } else { -28.0 }, y - 139.0, 4.5, iron);
+            }
+            p.rect(x - 48.0, y - 159.0, 165.0, 4.0, C_SNOW);
+            p.rect(x - 48.0, y - 155.0, 165.0, 14.0, iron);
+            p.rect(x - 48.0, y - 146.0, 165.0, 2.0, C_BRASS);
+            p.rect(x + 24.0, y - 143.0, 23.0, 9.0, steel);
+            for dx in [33.0, 38.0] {
+                p.line(x + dx, y - 134.0, x + dx, y - 105.0, 1.4, iron);
+            }
+            p.rect(x + 30.0, y - 106.0, 11.0, 8.0, C_BRASS);
+            p.arc_ring(x + 35.0, y - 95.0, 3.0, 5.5, 0.0, 4.7, iron, 12);
+        }
+        2 => {
+            // Теплоцентраль с паропроводом к перрону.
+            for (dx, h) in [(-24.0, 154.0), (11.0, 125.0)] {
+                let left = x + dx;
+                p.rect_grad_h(left, y - h, 24.0, h, steel, iron);
+                for yy in [4.0, 14.0] {
+                    p.rect(left, y - h + yy, 24.0, 4.0, rgb(0xA94832));
+                }
+                p.rect(left - 2.0, y - h, 28.0, 3.0, C_SNOW);
+                for i in 0..5 {
+                    let f = wrap(t * 0.34 + i as f32 * 0.2 + dx, 1.0);
+                    let r = 10.0 + 26.0 * f;
+                    p.circle_grad(left + 12.0 - 44.0 * f * f, y - h - 55.0 * f, r, r,
+                        rgba(0xDEF0F4, 0.55 * (1.0 - f)), rgba(0xDEF0F4, 0.0), 10);
+                }
+            }
+            p.rect_grad_v(x - 8., y - 93., 96., 12., C_SNOW, iron);
+        }
+        3 => {
+            // Второй этаж дома отдыха и освещённая мансарда.
+            p.rect_grad_v(x - 34., y - 124., 78., 124., rgb(0x5B382D), iron);
+            p.tri(vec2(x - 44., y - 124.), vec2(x + 6., y - 161.), vec2(x + 54., y - 124.), iron);
+            for dx in [-50., 48.] {
+                p.line(x + 6., y - 161., x + 6. + dx, y - 124., 5., C_SNOW);
+            }
+            for k in 0..4 {
+                let wx = x - 27.0 + k as f32 * 18.0;
+                p.rect(wx, y - 112., 11., 19., C_WARM);
+                p.rect(wx + 5., y - 112., 1.5, 19., iron);
+                p.rect(wx, y - 106., 11., 1.5, iron);
+                p.circle_grad(wx + 6., y - 103., 18., 19., rgba(0xF5A852, 0.30), rgba(0xF5A852, 0.), 10);
+            }
+            p.circle(x + 6., y - 137., 6., 6., C_WARM, 16);
+        }
+        _ => {
+            // Светящиеся рёбра въездного шлюза.
+            for k in 0..3 {
+                let r = 87.0 - k as f32 * 9.0;
+                p.arc_ring(x + 20., y - 91., r, r + 6., 3.14, 6.29, steel, 25);
+                p.arc_ring(x + 20., y - 91., r, r + 1.8, 3.14, 6.29, C_FROST, 25);
+                for sign in [-1., 1.] {
+                    p.rect(x + 17. + sign * (r + 3.), y - 92., 6., 92., steel);
+                }
+            }
+        }
+    }
+}
+
 fn draw_stations(p: &mut Painter, track: &Track, pos: f32, t: f32, gfx: GfxMode) {
     let mut smoke_puffs: Vec<(f32, f32, f32)> = Vec::new();
     for (idx, &st) in STATION_POS.iter().enumerate() {
@@ -3184,6 +3480,7 @@ fn draw_stations(p: &mut Painter, track: &Track, pos: f32, t: f32, gfx: GfxMode)
         let plat_top = base_rail - 4.0;
         let plat_bottom = base_rail + 17.0;
         let final_st = idx == 4;
+        station_landmark(p, x0 + 69.0, plat_top, idx, t);
 
         // --- Дом станции (позади пути) ---
         let hx = world_x(st - 30.0, pos);
@@ -3334,17 +3631,13 @@ fn draw_stations(p: &mut Painter, track: &Track, pos: f32, t: f32, gfx: GfxMode)
             p.circle(lx + 11.0, py - 52.0, 2.2, 2.2, rgba(0x041014, 0.0), 6);
         }
 
-        // Табличка с названием (текст рисуется в UI-слое, здесь — каркас).
-        let sign_x = world_x(st - 82.0, pos);
-        if sign_x > -10.0 && sign_x < 560.0 {
-            let sy = rail_y(track, st - 82.0, pos) - 4.0;
-            p.rect(sign_x - 1.5, sy - 38.0, 3.0, 38.0, rgb(0x0C1217));
-            p.rect(sign_x - 28.0, sy - 56.0, 56.0, 20.0, rgb(0x0B1217));
-            p.rect(sign_x - 28.0, sy - 56.0, 56.0, 1.4, C_FROST);
-            p.rect(sign_x - 28.0, sy - 37.4, 56.0, 1.4, rgba(0xE29A3B, 0.7));
-            for k in 0..7 {
-                p.rect(sign_x - 22.0 + k as f32 * 6.6, sy - 49.0, if k % 3 == 2 { 2.2 } else { 4.4 }, 5.2, rgba(0xDCEBF1, 0.78));
-            }
+        let sign_x = world_x(st - 97.0, pos);
+        if sign_x > -24.0 && sign_x < 564.0 {
+            let sy = plat_top;
+            p.rect(sign_x - 2.0, sy - 89.0, 4.0, 89.0, rgb(0x0C1217));
+            p.rect(sign_x - 19.0, sy - 105.0, 38.0, 26.0, C_SNOW);
+            p.rect(sign_x - 17.0, sy - 103.0, 34.0, 22.0, rgb(0x13242E));
+            enamel_number(p, sign_x, sy - 92.0, idx as u8 + 1, C_WARM);
         }
     }
 
@@ -3564,10 +3857,7 @@ fn draw_bridges(
             p.rect(sx - 15.0, sy - 64.0, 30.0, 22.0, rgb(0x0B1014));
             p.rect(sx - 15.0, sy - 64.0, 30.0, 2.0, if over { C_ALARM } else { C_BRASS });
             p.rect(sx - 15.0, sy - 44.0, 30.0, 2.0, if over { C_ALARM } else { C_BRASS });
-            // Полосатый указатель.
-            for k in 0..4 {
-                p.rect(sx - 11.0 + k as f32 * 6.0, sy - 59.0, 3.2, 12.0, if k % 2 == 0 { C_BRASS } else { rgb(0x141A1F) });
-            }
+            enamel_number(p, sx, sy - 53.0, h.limit.round().clamp(0.0, 99.0) as u8, C_WARM);
             // Мигающий маячок.
             let blink = 0.45 + 0.55 * (t * 5.0).sin().abs();
             let lamp_col = if over || h.over > 0.0 { C_ALARM } else { C_BRASS };
@@ -3591,7 +3881,7 @@ fn rail_points(track: &Track, pos: f32) -> Vec<Vec2> {
     pts
 }
 
-fn draw_track(p: &mut Painter, track: &Track, pos: f32, sv: &SceneVals, gfx: GfxMode, t: f32) {
+fn draw_track(p: &mut Painter, track: &Track, pos: f32, sv: &SceneVals, gfx: GfxMode) {
     let pts = rail_points(track, pos);
     // 1. Щебёночная подушка (градиентные полосы между сэмплами).
     for w in pts.windows(2) {
@@ -3637,18 +3927,6 @@ fn draw_track(p: &mut Painter, track: &Track, pos: f32, sv: &SceneVals, gfx: Gfx
     }
 
     // 3. Рельсы (тень, тело, световая кромка).
-    let is_gap = |x: f32| -> bool {
-        for h in &track_hazards_ref() {
-            let _ = h;
-        }
-        let _ = x;
-        false
-    };
-    let _ = is_gap;
-    // Разрыв рельсов на обрушенном мосту.
-    let mut gaps: Vec<(f32, f32)> = Vec::new();
-    let _ = &mut gaps;
-
     // 3a. Тень под рельсом.
     for w in pts.windows(2) {
         let a = w[0];
@@ -3691,12 +3969,6 @@ fn draw_track(p: &mut Painter, track: &Track, pos: f32, sv: &SceneVals, gfx: Gfx
         let ry = 2.4 + hash2(i as u32, 144) * 2.6;
         p.circle(x, y, rx, ry, rgba(0xB6D0DB, 0.12 + 0.10 * hash2(i as u32, 145)), 10);
     }
-    let _ = t;
-}
-
-// Заглушка-хелпер, чтобы не тащить ссылку на опасности в сигнатуру draw_track.
-fn track_hazards_ref() -> Vec<()> {
-    Vec::new()
 }
 
 // ---------------------------------------------------------------------------
@@ -3821,5 +4093,27 @@ fn draw_ice_drifts(
             }
         }
         let _ = t;
+    }
+}
+
+
+#[cfg(test)]
+mod viewport_tests {
+    use super::*;
+
+    #[test]
+    fn viewport_matches_touch_and_drawing() {
+        for (w, h) in [(540., 960.), (576., 1280.), (390., 844.), (1280., 720.)] {
+            let v = Viewport::new(w, h);
+            let center = v.point(vec2(w, h) * 0.5).unwrap();
+            assert!(center.distance(vec2(270., 480.)) < 0.01);
+            for y in [25. - v.extra, 540., 895. + v.extra] {
+                let p = vec2(400., y);
+                assert!(v.point(v.origin + p * v.scale).unwrap().distance(p) < 0.01);
+            }
+        }
+        let tall = Viewport::new(576., 1280.);
+        assert!((tall.extra - 120.).abs() < 0.01);
+        assert!(Viewport::new(1280., 720.).point(vec2(10., 300.)).is_none());
     }
 }

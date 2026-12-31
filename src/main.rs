@@ -4,10 +4,12 @@
 //! мораль и корпус. Одна кодовая база для ПК (native), WebAssembly и Android.
 
 mod audio;
+mod consist;
 mod events;
 mod render;
 mod state;
 mod ui;
+mod voyage;
 
 use macroquad::miniquad::conf::Conf;
 use macroquad::prelude::*;
@@ -42,6 +44,92 @@ fn main() {
 extern "C" {
     // JS-мост для вывода текста паники в консоль браузера (реализован в web/index.html).
     fn fl_js_log(ptr: *const u8, len: usize);
+    fn fl_mobile_events(at_menu: i32) -> u32;
+    fn fl_haptic(ms: u32);
+    fn fl_fullscreen();
+    fn fl_device_features() -> u32;
+    fn fl_utc_day() -> u32;
+}
+
+fn utc_day() -> u32 {
+    #[cfg(target_arch = "wasm32")]
+    unsafe { fl_utc_day() }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::time::SystemTime;
+        (SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default().as_secs() / 86_400) as u32
+    }
+}
+
+// Возможности текущего окна. У Android-приложения уже включён полный экран.
+struct Device {
+    haptics: bool,
+    fullscreen: bool,
+    bundled: bool,
+    touch: bool,
+}
+
+fn device() -> Device {
+    #[cfg(target_arch = "wasm32")]
+    let flags = unsafe { fl_device_features() };
+    #[cfg(not(target_arch = "wasm32"))]
+    let flags = 2;
+    Device {
+        haptics: flags & 1 != 0,
+        fullscreen: flags & 2 != 0,
+        bundled: flags & 4 != 0,
+        touch: flags & 8 != 0 || cfg!(any(target_os = "android", target_os = "ios")),
+    }
+}
+
+fn vibrate(_ms: u32) {
+    #[cfg(target_arch = "wasm32")]
+    unsafe { fl_haptic(_ms) }
+}
+
+fn toggle_fullscreen() {
+    #[cfg(target_arch = "wasm32")]
+    unsafe { fl_fullscreen() }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static FULL: AtomicBool = AtomicBool::new(false);
+        set_fullscreen(!FULL.fetch_xor(true, Ordering::Relaxed));
+    }
+}
+
+// Выбираем качество по времени реальных кадров. После падения частоты
+// не пробуем снова тот же дорогой режим до ручного выбора «Авто».
+#[derive(Default)]
+struct Quality {
+    seconds: f32,
+    frames: u32,
+    ceiling: usize,
+}
+
+impl Quality {
+    fn sample(&mut self, game: &mut Game, dt: f32) {
+        if !game.book.preferences.auto {
+            *self = Self::default();
+            return;
+        }
+        if game.book.page != voyage::Page::None || !matches!(game.screen, Screen::Driving | Screen::Menu)
+            || game.run.active_event.is_some() || dt <= 0.0 || dt > 0.8 { return; }
+        self.seconds += dt;
+        self.frames += 1;
+        if self.seconds < 4.0 { return; }
+        let rate = self.frames as f32 / self.seconds;
+        self.seconds = 0.0;
+        self.frames = 0;
+        let level = GfxMode::ALL.iter().position(|&g| g == game.gfx).unwrap();
+        if rate < 28.0 && level > 0 {
+            self.ceiling = level;
+            game.gfx = GfxMode::ALL[level - 1];
+        } else if rate > 53.0 && level < 2 && (self.ceiling == 0 || level + 1 < self.ceiling) {
+            game.gfx = GfxMode::ALL[level + 1];
+        }
+    }
 }
 
 /// В wasm32 паника по умолчанию молчит: ставим хук, который шлёт сообщение в console.error.
@@ -53,20 +141,8 @@ fn install_wasm_panic_hook() {
     }));
 }
 
-/// Перевод экранной точки в логические координаты 540x960 (с учётом letterbox).
-fn to_logical(p: Vec2, view: (f32, f32, f32, f32), scale: f32) -> Option<Vec2> {
-    let s = scale.max(0.0001);
-    let x = (p.x - view.0) / s;
-    let y = (p.y - view.1) / s;
-    if x < -48.0 || x > LOGICAL_W + 48.0 || y < -48.0 || y > LOGICAL_H + 48.0 {
-        None
-    } else {
-        Some(vec2(x, y))
-    }
-}
-
 /// Сбор кадрового ввода: мышь + мультитач + клавиатура.
-fn gather_input(view: (f32, f32, f32, f32), scale: f32) -> InputFrame {
+fn gather_input(view: render::Viewport) -> InputFrame {
     let mut f = InputFrame::default();
     let sw = screen_width();
     let sh = screen_height();
@@ -74,18 +150,18 @@ fn gather_input(view: (f32, f32, f32, f32), scale: f32) -> InputFrame {
     // Мышь (на ПК и в вебе).
     let (mx, my) = mouse_position();
     if mx >= -8.0 && my >= -8.0 && mx <= sw + 8.0 && my <= sh + 8.0 {
-        if let Some(p) = to_logical(vec2(mx, my), view, scale) {
+        if let Some(p) = view.point(vec2(mx, my)) {
             f.hover = p;
             f.hover_valid = true;
         }
     }
     if is_mouse_button_pressed(MouseButton::Left) {
-        if let Some(p) = to_logical(vec2(mx, my), view, scale) {
+        if let Some(p) = view.point(vec2(mx, my)) {
             f.presses.push(p);
         }
     }
     if is_mouse_button_down(MouseButton::Left) {
-        if let Some(p) = to_logical(vec2(mx, my), view, scale) {
+        if let Some(p) = view.point(vec2(mx, my)) {
             f.pointers.push(p);
         }
     }
@@ -93,7 +169,7 @@ fn gather_input(view: (f32, f32, f32, f32), scale: f32) -> InputFrame {
     // Касания (мультитач: две педали одновременно).
     let mut any_touch = false;
     for t in touches() {
-        let Some(p) = to_logical(t.position, view, scale) else {
+        let Some(p) = view.point(t.position / screen_dpi_scale()) else {
             continue;
         };
         match t.phase {
@@ -314,7 +390,7 @@ mod shots {
         game.screen = Screen::Outcome;
         let r = &mut game.run;
         r.time = 428.0;
-        r.stations_docked = 5;
+        r.stations_docked = 4;
         r.next_station = 4;
         r.hull = 61.0;
         r.morale = 57.0;
@@ -552,6 +628,7 @@ async fn amain() {
     install_wasm_panic_hook();
     let fonts = ui::Fonts::load();
     let mut game = Game::new();
+    let mut quality = Quality::default();
     let mut renderer = render::Renderer::new(game.gfx);
     let mut sfx = Sfx::new();
     let mut cues: Vec<Cue> = Vec::new();
@@ -590,11 +667,13 @@ async fn amain() {
     #[cfg(not(target_arch = "wasm32"))]
     let mut shot_frame: u32 = 0;
     #[cfg(target_arch = "wasm32")]
-    let mut eco_phase = true;
+    let mut scene_elapsed = 1.0 / 30.0;
 
     loop {
         #[cfg(not(target_arch = "wasm32"))]
         let frame_start = std::time::Instant::now();
+        let view = render::Viewport::new(screen_width(), screen_height());
+        let layout = ui::Layout::new(view.extra);
         let dt = get_frame_time().clamp(0.0005, 0.05);
 
         // ------------------------------------------------------------------
@@ -615,8 +694,8 @@ async fn amain() {
             game.update(dt, &input);
             renderer.sync(game.gfx);
             renderer.draw_scene(&game);
-            renderer.present(&game);
-            ui::draw(&game, &fonts, &input);
+            renderer.present(&game, view);
+            ui::draw(&game, &fonts, &input, &layout);
             shot_frame += 1;
             if shot_frame >= step.wait {
                 let path = format!("{}/{}.png", dir.trim_end_matches(['/', '\\']), step.name);
@@ -633,7 +712,19 @@ async fn amain() {
         // ------------------------------------------------------------------
         // Обычный игровой цикл.
         // ------------------------------------------------------------------
-        let input = gather_input(renderer.view, renderer.scale);
+        let input = gather_input(view);
+        #[cfg(target_arch = "wasm32")]
+        let input = {
+            let top = game.screen == Screen::Menu && game.book.page == voyage::Page::None;
+            let flags = unsafe { fl_mobile_events(i32::from(top)) };
+            if flags & 1 != 0 {
+                if game.book.page == voyage::Page::None { game.pause(); }
+                game.checkpoint();
+                InputFrame::default()
+            } else if flags & 2 != 0 {
+                InputFrame { pause: true, back: true, ..Default::default() }
+            } else { input }
+        };
 
         // WebAudio Autoplay Policy: инициализируем и загружаем звук только после
         // первого клика/тапа/нажатия клавиши игрока.
@@ -648,8 +739,14 @@ async fn amain() {
         }
 
         // Снимок состояния до обработки ввода — для звуковых переходов.
+        #[cfg(target_arch = "wasm32")]
+        let prev_gfx = game.gfx;
+        let prev_page = game.book.page;
+        let prev_laps = game.run.laps;
         let prev_screen = game.screen;
         let prev_event = game.run.active_event;
+        let prev_pos = game.run.pos;
+        let prev_hull = game.run.hull;
         let prev_fx_smash = game.run.fx_smash;
         let prev_fx_crash = game.run.fx_crash;
         let prev_fx_vent = game.run.fx_vent;
@@ -657,10 +754,34 @@ async fn amain() {
         let prev_outcome = game.run.outcome;
 
         cues.clear();
-        ui::interact(&mut game, &fonts, &input, &mut cues);
+        ui::interact(&mut game, &fonts, &input, &mut cues, &layout);
         game.update(dt, &input);
 
+        if game.screen == Screen::Driving && game.run.active_event.is_none()
+            && game.book.page == voyage::Page::None && game.run.time > 0.0 {
+            game.book.save_timer += get_frame_time().min(1.0);
+        }
+        let damage = prev_screen == Screen::Driving && game.run.hull < prev_hull
+            && game.screen != Screen::Menu;
+        if damage || game.book.save_timer >= 1.0 || prev_laps != game.run.laps
+            || prev_screen != game.screen || prev_event != game.run.active_event
+            || prev_page != game.book.page || prev_clearing != game.run.clearing.is_some()
+            || (game.screen == Screen::Station && !input.presses.is_empty()) {
+            game.checkpoint();
+        }
+
         // --- Звуковые события по переходам состояния ---
+        if prev_screen == Screen::Driving && game.screen == Screen::Driving
+            && game.run.active_event.is_none() && game.run.lesson == 0
+        {
+            for (i, &(at, line)) in audio::CALLS.iter().enumerate() {
+                if prev_pos < at && game.run.pos >= at {
+                    cues.push(Cue::Radio(i));
+                    game.toast("ДИСПЕТЧЕР", line, state::Tone::Frost);
+                }
+            }
+        }
+        if damage { cues.push(Cue::Strain); }
         // Гудок: старт рейса, прибытие на станцию, нажатие на локомотив (в interact).
         if game.screen == Screen::Driving
             && prev_screen != Screen::Driving
@@ -685,11 +806,12 @@ async fn amain() {
             }
         }
         // Удар: таран завала, авария на мосту или начало расчистки.
-        if (game.run.fx_smash >= 1.0 && prev_fx_smash < 1.0)
+        if prev_screen == Screen::Driving && ((game.run.fx_smash >= 1.0 && prev_fx_smash < 1.0)
             || (game.run.fx_crash >= 1.0 && prev_fx_crash < 1.0)
-            || (game.run.clearing.is_some() && !prev_clearing)
+            || (game.run.clearing.is_some() && !prev_clearing))
         {
             cues.push(Cue::Impact);
+            if game.book.preferences.vibration { vibrate(65); }
         }
         // Сброс пара клапаном давления.
         if game.run.fx_vent > 0.01 && prev_fx_vent <= 0.01 {
@@ -704,21 +826,27 @@ async fn amain() {
         for cue in cues.drain(..) {
             sfx.queue(cue);
         }
-        sfx.flush_pending(game.sound_on);
+        sfx.flush_pending(&game);
         sfx.update(&game, dt);
+        quality.sample(&mut game, get_frame_time());
 
         renderer.sync(game.gfx);
 
-        // В вебе ECO ограничивает анимацию сцены 30 FPS: каждый второй кадр сцена
-        // не перерисовывается в RenderTarget (физика идёт на каждом кадре), но готовый
-        // RT всё равно выводится в окно — иначе WebGL-буфер без preserveDrawingBuffer
-        // очищался бы и экран мигал чёрными кадрами. На ПК ECO ограничен sleep-ом ниже.
+        // На дисплеях 90/120 Гц не пересобираем пейзаж чаще целевых 30/60 Гц.
+        // Ввод и интерфейс обрабатываются на каждом кадре.
         #[cfg(target_arch = "wasm32")]
-        let skip_scene = if game.gfx == GfxMode::Eco {
-            eco_phase = !eco_phase;
-            eco_phase
-        } else {
-            false
+        let skip_scene = {
+            let period = if game.gfx == GfxMode::Eco { 1.0 / 30.0 } else { 1.0 / 60.0 };
+            scene_elapsed += get_frame_time();
+            if prev_gfx != game.gfx || prev_screen != game.screen || prev_page != game.book.page {
+                scene_elapsed = 0.0;
+                false
+            } else if scene_elapsed + 0.0001 >= period {
+                scene_elapsed = (scene_elapsed - period).clamp(0.0, period);
+                false
+            } else {
+                true
+            }
         };
         #[cfg(not(target_arch = "wasm32"))]
         let skip_scene = false;
@@ -726,8 +854,8 @@ async fn amain() {
         if !skip_scene {
             renderer.draw_scene(&game);
         }
-        renderer.present(&game);
-        ui::draw(&game, &fonts, &input);
+        renderer.present(&game, view);
+        ui::draw(&game, &fonts, &input, &layout);
 
         next_frame().await;
 

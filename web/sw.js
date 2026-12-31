@@ -2,10 +2,11 @@
 // Стратегия network-first: онлайн всегда свежая сборка, офлайн — ответ из кэша.
 "use strict";
 
-const CACHE = "frostline09-v2";
+const CACHE = "frostline09-v5";
 const CORE = [
   "./",
   "./index.html",
+  "./frostline09.wasm",
   "./manifest.webmanifest",
   "./mq_js_bundle.js",
   "./sapp_jsutils.js",
@@ -18,7 +19,7 @@ const CORE = [
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE).then((cache) =>
-      Promise.allSettled(CORE.map((url) => cache.add(new Request(url, { cache: "reload" }))))
+      cache.addAll(CORE.map((url) => new Request(url, { cache: "reload" })))
     ).then(() => self.skipWaiting())
   );
 });
@@ -26,7 +27,7 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith("frostline09-") && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
