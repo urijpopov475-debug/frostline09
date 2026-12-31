@@ -1,15 +1,18 @@
 {
   "name": "FROSTLINE 09: LAST EXPRESS",
   "short_name": "FROSTLINE 09",
-  "description": "2.5D-выживание на дизельном экспрессе: 5000 метров, 5 секторов, один шанс доехать до Последнего Купола.",
-  "lang": "ru",
+  "description": "Guide the last express through five frozen sectors to the Last Dome, 20 km away.",
+  "description_localized": {
+    "ru": "Проведи последний экспресс через пять заснеженных секторов. До Последнего Купола 20 км."
+  },
+  "lang": "en",
   "dir": "ltr",
   "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "display_override": ["fullscreen", "standalone", "minimal-ui"],
-  "orientation": "portrait",
+  "orientation": "any",
   "background_color": "#050608",
   "theme_color": "#050608",
   "categories": ["games"],

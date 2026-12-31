@@ -17,13 +17,16 @@ params_register_js_plugin = function (importObject) {
         return js_object(localStorage.key(i));
     }
     importObject.env.quad_storage_has_value = function (key) {
-        return +(localStorage.getItem(get_js_object(key)) != null);
+        try { return +(localStorage.getItem(get_js_object(key)) != null); }
+        catch (_) { return 0; }
     }
     importObject.env.quad_storage_get = function (key) {
-        return js_object(localStorage.getItem(get_js_object(key)));
+        try { return js_object(localStorage.getItem(get_js_object(key))); }
+        catch (_) { return js_object(null); }
     }
     importObject.env.quad_storage_set = function (key, value) {
-        localStorage.setItem(get_js_object(key), get_js_object(value));
+        try { localStorage.setItem(get_js_object(key), get_js_object(value)); }
+        catch (_) { /* The game verifies the write and keeps an in-memory checkpoint. */ }
     }
     importObject.env.quad_storage_remove = function (key) {
         localStorage.removeItem(get_js_object(key));
