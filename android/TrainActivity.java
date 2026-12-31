@@ -1,6 +1,7 @@
 package io.frostline09.offline;
 
 import android.app.Activity;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -32,7 +33,12 @@ public final class TrainActivity extends Activity {
     private static final Pattern ASSET = Pattern.compile("/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\\.[a-z0-9]+");
     private WebView game;
 
-    public final class Haptics {
+    public final class Device {
+        @JavascriptInterface
+        public boolean isRussian() {
+            return "ru".equals(getResources().getConfiguration().getLocales().get(0).getLanguage());
+        }
+
         @JavascriptInterface
         public void vibrate(int ms) {
             Vibrator motor = getSystemService(Vibrator.class);
@@ -84,18 +90,32 @@ public final class TrainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(0xff070c12);
-        if (Build.VERSION.SDK_INT >= 28) {
-            frame.setOnApplyWindowInsetsListener((view, insets) -> {
+        // Keep the WebView itself inside the safe area. Its DOM and all touch
+        // positions use the same local coordinates even in tablet split screen.
+        frame.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout() | WindowInsets.Type.mandatorySystemGestures());
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                return WindowInsets.CONSUMED;
+            }
+            int left = insets.getSystemWindowInsetLeft();
+            int top = insets.getSystemWindowInsetTop();
+            int right = insets.getSystemWindowInsetRight();
+            int bottom = insets.getSystemWindowInsetBottom();
+            if (Build.VERSION.SDK_INT >= 28) {
                 DisplayCutout cutout = insets.getDisplayCutout();
-                if (cutout == null) {
-                    view.setPadding(0, 0, 0, 0);
-                } else {
-                    view.setPadding(cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(),
-                            cutout.getSafeInsetRight(), cutout.getSafeInsetBottom());
+                if (cutout != null) {
+                    left = Math.max(left, cutout.getSafeInsetLeft());
+                    top = Math.max(top, cutout.getSafeInsetTop());
+                    right = Math.max(right, cutout.getSafeInsetRight());
+                    bottom = Math.max(bottom, cutout.getSafeInsetBottom());
                 }
-                return insets.consumeDisplayCutout();
-            });
-        }
+                insets = insets.consumeDisplayCutout();
+            }
+            view.setPadding(left, top, right, bottom);
+            return insets.consumeSystemWindowInsets();
+        });
         game = new WebView(this);
         game.setBackgroundColor(0xff070c12);
         WebSettings settings = game.getSettings();
@@ -108,7 +128,7 @@ public final class TrainActivity extends Activity {
         settings.setSupportZoom(false);
         settings.setMediaPlaybackRequiresUserGesture(false);
         game.setWebViewClient(new LocalFiles());
-        game.addJavascriptInterface(new Haptics(), "FrostlineAndroid");
+        game.addJavascriptInterface(new Device(), "FrostlineAndroid");
         frame.addView(game);
         setContentView(frame);
         game.loadUrl(HOME);
@@ -116,7 +136,17 @@ public final class TrainActivity extends Activity {
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (!focused) return;
+        if (focused) hideSystemBars();
+    }
+
+    @Override public void onConfigurationChanged(Configuration next) {
+        super.onConfigurationChanged(next);
+        // No loadUrl/recreate: preserve WebGL state, the current trip and settings.
+        hideSystemBars();
+        getWindow().getDecorView().requestApplyInsets();
+    }
+
+    private void hideSystemBars() {
         if (Build.VERSION.SDK_INT >= 30) {
             WindowInsetsController controller = getWindow().getInsetsController();
             if (controller != null) {

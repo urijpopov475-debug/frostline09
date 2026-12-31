@@ -1,8 +1,9 @@
 //! FROSTLINE 09: LAST EXPRESS — точка входа.
 //!
-//! 2.5D-рейс на 5000 м через пять секторов: уголь, тепло, давление котла,
+//! 2.5D-рейс на 20 км через пять секторов: уголь, тепло, давление котла,
 //! мораль и корпус. Одна кодовая база для ПК (native), WebAssembly и Android.
 
+mod i18n;
 mod audio;
 mod consist;
 mod events;
@@ -201,12 +202,13 @@ fn gather_input(view: render::Viewport) -> InputFrame {
     f.brake_key = is_key_down(KeyCode::S)
         || is_key_down(KeyCode::A)
         || is_key_down(KeyCode::Down)
-        || is_key_down(KeyCode::Left)
-        || is_key_down(KeyCode::Space);
+        || is_key_down(KeyCode::Left);
+    f.emergency_key = is_key_pressed(KeyCode::Space);
+    f.cruise_key = is_key_pressed(KeyCode::C);
     f.toggle_gfx = is_key_pressed(KeyCode::G);
     f.pause = is_key_pressed(KeyCode::P) || is_key_pressed(KeyCode::Escape);
     f.back = is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Backspace);
-    f.confirm = is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space);
+    f.confirm = is_key_pressed(KeyCode::Enter);
     f.choice_keys = [
         is_key_pressed(KeyCode::Key1),
         is_key_pressed(KeyCode::Key2),
@@ -247,23 +249,23 @@ mod shots {
     fn menu_med(game: &mut Game) {
         game.gfx = GfxMode::Med;
         game.go_menu();
-        game.menu_pos = 3934.0;
+        game.menu_pos = 15736.0;
     }
 
     fn menu_ultra(game: &mut Game) {
         game.gfx = GfxMode::Ultra;
         game.go_menu();
-        game.menu_pos = 4222.0;
+        game.menu_pos = 16888.0;
     }
 
     fn menu_eco(game: &mut Game) {
         game.gfx = GfxMode::Eco;
         game.go_menu();
-        game.menu_pos = 3934.0;
+        game.menu_pos = 15736.0;
     }
 
     fn drive_med_ice(game: &mut Game) {
-        prep(game, GfxMode::Med, 405.0);
+        prep(game, GfxMode::Med, 1620.0);
         let r = &mut game.run;
         r.speed = 56.0;
         r.throttle = 0.85;
@@ -274,7 +276,7 @@ mod shots {
     }
 
     fn drive_med_station(game: &mut Game) {
-        prep(game, GfxMode::Med, 938.0);
+        prep(game, GfxMode::Med, 3752.0);
         let r = &mut game.run;
         r.speed = 24.0;
         r.throttle = 0.25;
@@ -284,7 +286,7 @@ mod shots {
     }
 
     fn drive_med_bridge(game: &mut Game) {
-        prep(game, GfxMode::Med, 1594.0);
+        prep(game, GfxMode::Med, 6376.0);
         let r = &mut game.run;
         r.speed = 33.0;
         r.throttle = 0.30;
@@ -296,7 +298,7 @@ mod shots {
     }
 
     fn event_modal(game: &mut Game) {
-        prep(game, GfxMode::Med, 556.0);
+        prep(game, GfxMode::Med, 2224.0);
         {
             let r = &mut game.run;
             r.speed = 46.0;
@@ -316,7 +318,7 @@ mod shots {
     }
 
     fn drive_ultra_bridge(game: &mut Game) {
-        prep(game, GfxMode::Ultra, 1590.0);
+        prep(game, GfxMode::Ultra, 6360.0);
         let r = &mut game.run;
         r.speed = 31.0;
         r.throttle = 0.30;
@@ -328,7 +330,7 @@ mod shots {
     }
 
     fn drive_ultra_storm(game: &mut Game) {
-        prep(game, GfxMode::Ultra, 3258.0);
+        prep(game, GfxMode::Ultra, 13032.0);
         let r = &mut game.run;
         r.speed = 62.0;
         r.throttle = 0.85;
@@ -340,7 +342,7 @@ mod shots {
     }
 
     fn drive_ultra_ice(game: &mut Game) {
-        prep(game, GfxMode::Ultra, 4596.0);
+        prep(game, GfxMode::Ultra, 18384.0);
         let r = &mut game.run;
         r.speed = 52.0;
         r.throttle = 0.90;
@@ -352,7 +354,7 @@ mod shots {
     }
 
     fn station(game: &mut Game) {
-        prep(game, GfxMode::Med, 2000.0);
+        prep(game, GfxMode::Med, 8000.0);
         game.screen = Screen::Station;
         let r = &mut game.run;
         r.docked_at = Some(1);
@@ -369,7 +371,7 @@ mod shots {
     }
 
     fn pause(game: &mut Game) {
-        prep(game, GfxMode::Med, 1234.0);
+        prep(game, GfxMode::Med, 4936.0);
         {
             let r = &mut game.run;
             r.speed = 44.0;
@@ -384,8 +386,8 @@ mod shots {
     }
 
     fn outcome_victory(game: &mut Game) {
-        prep(game, GfxMode::Med, 5000.0);
-        game.best_m = 5000.0;
+        prep(game, GfxMode::Med, 20000.0);
+        game.best_m = 20000.0;
         game.wins = 3;
         game.screen = Screen::Outcome;
         let r = &mut game.run;
@@ -402,8 +404,8 @@ mod shots {
     }
 
     fn outcome_defeat(game: &mut Game) {
-        prep(game, GfxMode::Med, 2318.0);
-        game.best_m = 2318.0;
+        prep(game, GfxMode::Med, 9272.0);
+        game.best_m = 9272.0;
         game.wins = 0;
         game.screen = Screen::Outcome;
         let r = &mut game.run;
@@ -427,7 +429,7 @@ mod shots {
 
     /// Драйв в крио-шторме: белая мгла, снег и предупреждение в HUD.
     fn drive_ultra_cryo(game: &mut Game) {
-        prep(game, GfxMode::Ultra, 266.0);
+        prep(game, GfxMode::Ultra, 1064.0);
         let r = &mut game.run;
         r.speed = 52.0;
         r.throttle = 0.85;
@@ -439,7 +441,7 @@ mod shots {
     }
 
     fn drive_eco_cryo(game: &mut Game) {
-        prep(game, GfxMode::Eco, 266.0);
+        prep(game, GfxMode::Eco, 1064.0);
         let r = &mut game.run;
         r.speed = 52.0;
         r.throttle = 0.85;
@@ -452,7 +454,7 @@ mod shots {
 
     /// Северное сияние: изумрудно-бирюзовое небо и подзарядка реактора.
     fn drive_ultra_aurora(game: &mut Game) {
-        prep(game, GfxMode::Ultra, 1742.0);
+        prep(game, GfxMode::Ultra, 6968.0);
         let r = &mut game.run;
         r.speed = 56.0;
         r.throttle = 0.80;
@@ -466,7 +468,7 @@ mod shots {
 
     /// «Полярная Звезда»: украшенная ель с гирляндами у путей.
     fn polar_star_tree(game: &mut Game) {
-        prep(game, GfxMode::Ultra, 3334.0);
+        prep(game, GfxMode::Ultra, 13336.0);
         let r = &mut game.run;
         r.speed = 40.0;
         r.throttle = 0.5;
@@ -480,7 +482,7 @@ mod shots {
 
     /// Новогодний салют над пустошью: залпы в небе и цветной свет на снегу.
     fn salute_sky(game: &mut Game) {
-        prep(game, GfxMode::Ultra, 3764.0);
+        prep(game, GfxMode::Ultra, 15056.0);
         let r = &mut game.run;
         r.speed = 40.0;
         r.throttle = 0.5;
@@ -493,7 +495,7 @@ mod shots {
 
     /// Модалка салюта: выбор с бесплатным апгрейдом и цветными метками последствий.
     fn event_modal_salute(game: &mut Game) {
-        prep(game, GfxMode::Med, 3757.0);
+        prep(game, GfxMode::Med, 15028.0);
         {
             let r = &mut game.run;
             r.speed = 46.0;
@@ -515,7 +517,7 @@ mod shots {
 
     /// Модалка крио-шторма: пример меток с таймером и штрафами.
     fn event_modal_cryo(game: &mut Game) {
-        prep(game, GfxMode::Med, 216.0);
+        prep(game, GfxMode::Med, 864.0);
         {
             let r = &mut game.run;
             r.speed = 54.0;
@@ -536,7 +538,7 @@ mod shots {
 
     /// Модалка «Полярной Звезды»: длинный заголовок с кавычками и выбор с пуншем.
     fn event_modal_polar_star(game: &mut Game) {
-        prep(game, GfxMode::Med, 3317.0);
+        prep(game, GfxMode::Med, 13268.0);
         {
             let r = &mut game.run;
             r.speed = 46.0;
@@ -558,7 +560,7 @@ mod shots {
 
     /// Модалка встречи с ледоколом Деда-Инженера (длинный заголовок).
     fn event_modal_santa(game: &mut Game) {
-        prep(game, GfxMode::Med, 4437.0);
+        prep(game, GfxMode::Med, 17748.0);
         {
             let r = &mut game.run;
             r.speed = 46.0;
@@ -580,7 +582,7 @@ mod shots {
 
     /// Ящик с праздничным пуншем на рельсах + активный бафф «Пунш».
     fn punch_crate_drive(game: &mut Game) {
-        prep(game, GfxMode::Ultra, 4094.0);
+        prep(game, GfxMode::Ultra, 16376.0);
         let r = &mut game.run;
         r.speed = 40.0;
         r.throttle = 0.5;
@@ -627,6 +629,7 @@ async fn amain() {
     #[cfg(target_arch = "wasm32")]
     install_wasm_panic_hook();
     let fonts = ui::Fonts::load();
+    i18n::init();
     let mut game = Game::new();
     let mut quality = Quality::default();
     let mut renderer = render::Renderer::new(game.gfx);
@@ -673,8 +676,11 @@ async fn amain() {
         #[cfg(not(target_arch = "wasm32"))]
         let frame_start = std::time::Instant::now();
         let view = render::Viewport::new(screen_width(), screen_height());
-        let layout = ui::Layout::new(view.extra);
-        let dt = get_frame_time().clamp(0.0005, 0.05);
+        let mut layout = ui::Layout::new(view.extra);
+        if view.wide > 0.0 { layout.landscape(view.wide); }
+        layout.loco = render::loco_tap(&game, view);
+        let elapsed = get_frame_time();
+        let dt = if elapsed > 0.75 { 0.0 } else { elapsed.min(0.25) };
 
         // ------------------------------------------------------------------
         // Режим скриншотов (только native).

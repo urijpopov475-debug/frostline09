@@ -10,6 +10,7 @@ use quad_storage::STORAGE;
 use crate::events;
 use crate::voyage::{Book, Page};
 use crate::consist::Fault;
+use crate::i18n::{distance, tr};
 use serde::{Serialize, Deserialize};
 
 // ---------------------------------------------------------------------------
@@ -32,14 +33,14 @@ pub const PANEL_Y: f32 = 710.0;
 // ---------------------------------------------------------------------------
 
 /// Дистанция до Последнего Купола, м.
-pub const TRACK_END: f32 = 5000.0;
+pub const TRACK_END: f32 = 20000.0;
 /// Шаг дискретизации профиля пути, м.
 pub const TRACK_STEP: f32 = 5.0;
 /// Максимальная длина профиля пути, м.
-pub const TRACK_MAX: f32 = 5500.0;
+pub const TRACK_MAX: f32 = 20500.0;
 
 /// Пикселей на метр при прокрутке сцены.
-pub const PX_PER_M: f32 = 2.2;
+pub const PX_PER_M: f32 = 3.25;
 /// Экранная X-координата носа локомотива.
 pub const TRAIN_X: f32 = 404.0;
 /// Длина вагона в пикселях.
@@ -53,7 +54,7 @@ pub const CAR_COUNT: usize = 4;
 pub const TRAIN_PX: f32 = CAR_COUNT as f32 * CAR_W + (CAR_COUNT as f32 - 1.0) * CAR_GAP;
 
 /// Позиции станций по маршруту (последняя — Последний Купол).
-pub const STATION_POS: [f32; 5] = [1000.0, 2000.0, 3000.0, 4000.0, 5000.0];
+pub const STATION_POS: [f32; 5] = [4000.0, 8000.0, 12000.0, 16000.0, TRACK_END];
 /// Названия станций.
 pub const STATION_NAMES: [&str; 5] = [
     "УГОЛЬНАЯ ЗАСТАВА",
@@ -85,7 +86,7 @@ pub const ICE_SMASH_SPEED: f32 = 40.0;
 /// Время расчистки завала вручную, с.
 pub const CLEAR_TIME: f32 = 3.0;
 /// Допустимое превышение лимита на мосту, с.
-pub const BRIDGE_GRACE: f32 = 0.45;
+pub const BRIDGE_GRACE: f32 = 2.0;
 /// Безопасная скорость входа на финальный перрон, км/ч.
 pub const FINAL_SAFE_SPEED: f32 = 40.0;
 
@@ -254,17 +255,16 @@ pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 
 /// Индекс сектора (0..=4) по позиции носа локомотива.
 pub fn sector_index(pos: f32) -> usize {
-    ((pos / 1000.0).floor() as i32).clamp(0, 4) as usize
+    ((pos / 4000.0).floor() as i32).clamp(0, 4) as usize
 }
 
 // ---------------------------------------------------------------------------
-// Профиль пути: 5 секторов по 1000 м, детерминированные сэмплы каждые 5 м
+// Профиль пути: 5 секторов по 4000 м, детерминированные сэмплы каждые 5 м
 // ---------------------------------------------------------------------------
 
 /// Профиль железнодорожного полотна.
 #[derive(Clone)]
 pub struct Track {
-    phase: f32,
     heights: Vec<f32>,
 }
 
@@ -284,19 +284,19 @@ impl Track {
             let mid = i as f32 * TRACK_STEP + TRACK_STEP * 0.5;
             h += Self::grade_fn(mid, phase) * TRACK_STEP;
         }
-        Track { heights, phase }
+        Track { heights }
     }
 
     /// Аналитический уклон (dh/ds) в точке s с учётом полок станций и старта.
     fn grade_fn(s: f32, phase: f32) -> f32 {
         let s = s.clamp(0.0, TRACK_MAX);
         // Плавные "американские горки" высотой до ~6% уклона.
-        let rolling = 0.032 * (s / 172.0 + 0.45 + phase).sin()
-            + 0.019 * (s / 78.0 + 1.35 - phase).sin()
-            + 0.008 * (s / 43.0 + 2.4 + phase).sin();
+        let rolling = 0.020 * (s / 252.0 + 0.45 + phase).sin()
+            + 0.011 * (s / 124.0 + 1.35 - phase).sin()
+            + 0.005 * (s / 64.0 + 2.4 + phase).sin();
         // Финальный подъём к Последнему Куполу.
         let climb =
-            0.024 * smoothstep(4010.0, 4260.0, s) * (1.0 - smoothstep(4740.0, 4890.0, s));
+            0.012 * smoothstep(16040.0, 16800.0, s) * (1.0 - smoothstep(19000.0, 19750.0, s));
         let mut g = rolling + climb;
         // Ровная стартовая площадка.
         g *= smoothstep(0.0, 70.0, s);
@@ -320,7 +320,10 @@ impl Track {
 
     /// Уклон в точке s (dh/ds).
     pub fn grade(&self, s: f32) -> f32 {
-        Self::grade_fn(s, self.phase)
+        // Высоты уже получены интегрированием уклона при создании рейса.
+        // Берём тот же уклон, по которому нарисовано полотно под колёсами.
+        let i = ((s.max(0.0) / TRACK_STEP) as usize).min(self.heights.len()-2);
+        (self.heights[i+1] - self.heights[i]) / TRACK_STEP
     }
 
     /// Высота полотна в метрах относительно старта.
@@ -355,6 +358,7 @@ pub enum HazardState {
     Cleared,
     /// Авария на мосту уже произошла (повторно не срабатывает).
     Crashed,
+    Collapsed,
 }
 
 #[derive(Clone, Debug)]
@@ -385,16 +389,16 @@ impl Hazard {
 /// Детерминированный список опасностей по пяти секторам.
 pub fn build_hazards() -> Vec<Hazard> {
     let raw: [(HazardKind, f32, f32, f32); 10] = [
-        (HazardKind::IceDrift, 452.0, 26.0, 0.0),
-        (HazardKind::Bridge, 690.0, 96.0, 40.0),
-        (HazardKind::IceDrift, 1268.0, 28.0, 0.0),
-        (HazardKind::Bridge, 1552.0, 108.0, 36.0),
-        (HazardKind::Bridge, 2270.0, 116.0, 34.0),
-        (HazardKind::IceDrift, 2624.0, 30.0, 0.0),
-        (HazardKind::IceDrift, 3176.0, 32.0, 0.0),
-        (HazardKind::Bridge, 3556.0, 124.0, 32.0),
-        (HazardKind::Bridge, 4262.0, 132.0, 30.0),
-        (HazardKind::IceDrift, 4618.0, 34.0, 0.0),
+        (HazardKind::IceDrift, 1640.0, 26.0, 0.0),
+        (HazardKind::Bridge, 2750.0, 230.0, 115.0),
+        (HazardKind::IceDrift, 4970.0, 28.0, 0.0),
+        (HazardKind::Bridge, 6210.0, 255.0, 100.0),
+        (HazardKind::Bridge, 9160.0, 240.0, 75.0),
+        (HazardKind::IceDrift, 10440.0, 30.0, 0.0),
+        (HazardKind::IceDrift, 12840.0, 32.0, 0.0),
+        (HazardKind::Bridge, 14130.0, 300.0, 110.0),
+        (HazardKind::Bridge, 17150.0, 260.0, 55.0),
+        (HazardKind::IceDrift, 18480.0, 34.0, 0.0),
     ];
     raw.iter()
         .map(|&(kind, pos, len, limit)| Hazard {
@@ -442,9 +446,9 @@ pub const UPGRADE_DEFS: [UpgradeDef; 4] = [
     UpgradeDef {
         id: UpgradeId::Engine,
         name: "ДВИГАТЕЛЬ",
-        effect: "Тяга +12% за уровень",
+        effect: "За уровень +12% тяги, +2 км/ч к пределу",
         parts: 2.0,
-        coal: 14.0,
+        coal: 12.0,
         max_level: 3,
     },
     UpgradeDef {
@@ -452,7 +456,7 @@ pub const UPGRADE_DEFS: [UpgradeDef; 4] = [
         name: "ИЗОЛЯЦИЯ",
         effect: "Потери тепла -14% за уровень",
         parts: 2.0,
-        coal: 10.0,
+        coal: 8.0,
         max_level: 3,
     },
     UpgradeDef {
@@ -460,7 +464,7 @@ pub const UPGRADE_DEFS: [UpgradeDef; 4] = [
         name: "КОРПУС",
         effect: "Запас прочности +20 за уровень",
         parts: 2.0,
-        coal: 12.0,
+        coal: 9.0,
         max_level: 3,
     },
     UpgradeDef {
@@ -468,7 +472,7 @@ pub const UPGRADE_DEFS: [UpgradeDef; 4] = [
         name: "РЕАКТОР",
         effect: "Рост давления +18%, расход угля -9% за уровень",
         parts: 3.0,
-        coal: 16.0,
+        coal: 14.0,
         max_level: 3,
     },
 ];
@@ -527,6 +531,7 @@ pub enum DefeatReason {
     Hull,
     /// Мост не выдержал скорости.
     Bridge,
+    Fuel,
     /// Состав не успел затормозить у Последнего Купола.
     FinalOverrun,
 }
@@ -537,6 +542,7 @@ impl DefeatReason {
             DefeatReason::Mutiny => "БУНТ НА БОРТУ",
             DefeatReason::Hull => "КОРПУС РАЗРУШЕН",
             DefeatReason::Bridge => "МОСТ ОБРУШИЛСЯ",
+            DefeatReason::Fuel => "ТОПЛИВО КОНЧИЛОСЬ",
             DefeatReason::FinalOverrun => "КУПОЛ НЕ ПРИНЯЛ",
         }
     }
@@ -549,6 +555,7 @@ impl DefeatReason {
             DefeatReason::Hull => {
                 "Корпус не выдержал удара: обшивка лопнула, магистрали разорвало. Ремонтировать уже нечего — только хоронить."
             }
+            DefeatReason::Fuel => "В топке осталась зола. Давление упало до нуля, поезд встал вдали от станции. Береги уголь для перегонов.",
             DefeatReason::Bridge => {
                 "Ветхие фермы не выдержали скорости. Мост сложился, и хвост состава ушёл в замёрзшее русло."
             }
@@ -580,7 +587,7 @@ impl Outcome {
     pub fn body(self) -> &'static str {
         match self {
             Outcome::Victory => {
-                "Шлюзы Последнего Купола открылись, и тёплый свет лёг на заиндевелую обшивку. Пять тысяч метров льда позади. Экипаж дошёл."
+                "Шлюзы Последнего Купола открылись, и тёплый свет лёг на заиндевелую обшивку. Двадцать километров льда позади. Экипаж дошёл."
             }
             Outcome::Defeat(r) => r.body(),
         }
@@ -606,6 +613,16 @@ pub enum Tone {
 #[derive(Clone)]
 #[derive(Serialize, Deserialize)]
 pub struct Run {
+    #[serde(default)]
+    pub route_version: u8,
+    #[serde(default)]
+    pub cruise: Option<f32>,
+    #[serde(default)]
+    pub emergency: bool,
+    #[serde(skip)]
+    elapsed_remainder: f32,
+    #[serde(skip)]
+    pub remainder: f32,
     #[serde(default)]
     pub faults: [bool; 5],
     #[serde(default)]
@@ -694,6 +711,11 @@ impl Run {
     pub fn new() -> Self {
         Run {
             plan: Vec::new(),
+            route_version: 2,
+            cruise: None,
+            emergency: false,
+            elapsed_remainder: 0.0,
+            remainder: 0.0,
             faults: [false; 5],
             paint: 0,
             seed: 0,
@@ -797,13 +819,13 @@ impl Run {
         if self.tailwind_time > 0.0 {
             return 0.0;
         }
-        (0.055 + 0.15 * self.throttle) * self.coal_mult()
+        (0.028 + 0.117 * self.throttle) * self.coal_mult()
     }
 
     /// Текущие потери тепла, ед/с (с учётом крио-шторма и праздничного пунша).
     pub fn heat_rate(&self) -> f32 {
         let speed_factor = 1.0 + 0.32 * (self.speed / 80.0);
-        let mut drain = 0.155 * self.weather() * speed_factor * self.insulation_mult();
+        let mut drain = 0.064 * self.weather() * speed_factor * self.insulation_mult();
         if self.cryo_time > 0.0 {
             drain = drain * CRYO_DRAIN_MULT + CRYO_DRAIN_FLAT;
         }
@@ -855,6 +877,8 @@ pub struct InputFrame {
 
     pub boost_key: bool,
     pub brake_key: bool,
+    pub cruise_key: bool,
+    pub emergency_key: bool,
     pub toggle_gfx: bool,
     pub pause: bool,
     pub back: bool,
@@ -966,12 +990,12 @@ impl Run {
             (1.00, 0.40), (0.29, 0.15), (0.00, 0.00),
         ];
         let seed = self.leg_seed();
-        let phase = self.pos / 510.0 + ((seed >> 8) % 100) as f32 * 0.01;
+        let phase = self.pos / 970.0 + ((seed >> 8) % 100) as f32 * 0.01;
         let idx = (phase as usize + seed as usize % PROFILE.len()) % PROFILE.len();
         let (snow, fog) = PROFILE[idx];
         let (s2, f2) = PROFILE[(idx + 1) % PROFILE.len()];
         let k = smoothstep(0.18, 0.84, phase.fract());
-        let fade = smoothstep(0.0, 180.0, self.pos) * (1.0 - smoothstep(4780.0, TRACK_END, self.pos));
+        let fade = smoothstep(0.0, 180.0, self.pos) * (1.0 - smoothstep(19500.0, TRACK_END, self.pos));
         Front {
             snow: 0.26 + (snow + (s2 - snow) * k - 0.26) * fade,
             fog: (fog + (f2 - fog) * k) * fade,
@@ -1005,6 +1029,7 @@ pub struct SceneVals {
 // ---------------------------------------------------------------------------
 
 pub struct Game {
+    accumulator: f64,
     pub book: Book,
     pub screen: Screen,
     pub help_from: Screen,
@@ -1075,6 +1100,7 @@ impl Game {
         let mut rng = WyRand::new_seed(seed);
         let wind_seed = (rng.generate::<u64>() & 0xFFFF_FFFF) as u32;
         Game {
+            accumulator: 0.0,
             book: Book::load(),
             screen: Screen::Menu,
             help_from: Screen::Menu,
@@ -1084,7 +1110,7 @@ impl Game {
             best_m,
             wins,
             time: 0.0,
-            menu_pos: 3958.0,
+            menu_pos: 15960.0,
             storm_opacity: 0.0,
             toast: None,
             shake: 0.0,
@@ -1104,6 +1130,7 @@ impl Game {
     }
 
     pub fn start_run(&mut self) {
+        self.accumulator = 0.0;
         self.run = Run::new();
         self.wind_seed = (self.rng.generate::<u64>() & 0xFFFF_FFFF) as u32;
         self.screen = Screen::Driving;
@@ -1112,7 +1139,7 @@ impl Game {
         self.flash = 0.0;
         self.toast(
             "РЕЙС НАЧАТ",
-            "До Последнего Купола 5000 м. Держи котёл под парами.",
+            "До Последнего Купола 20 км. Держи котёл под парами.",
             Tone::Frost,
         );
     }
@@ -1120,6 +1147,7 @@ impl Game {
     pub fn go_menu(&mut self) {
         self.checkpoint();
         self.book.page = Page::None;
+        self.accumulator = 0.0;
         self.run = Run::new();
         self.run.loco = self.book.preferences.loco;
         self.track = Track::generate();
@@ -1127,12 +1155,14 @@ impl Game {
         self.toast = None;
         self.shake = 0.0;
         self.flash = 0.0;
-        self.menu_pos = 3958.0;
+        self.menu_pos = 15960.0;
         self.storm_opacity = 0.0;
     }
 
     pub fn pause(&mut self) {
         if self.screen == Screen::Driving && self.run.active_event.is_none() {
+            self.pedal_boost = false;
+            self.pedal_brake = false;
             self.screen = Screen::Paused;
         }
     }
@@ -1164,7 +1194,7 @@ impl Game {
         self.gfx = mode;
         storage_set(KEY_GFX, self.gfx.key());
         self.toast(
-            format!("ГРАФИКА: {}", self.gfx.label()),
+            crate::i18n::loc!("ГРАФИКА: {}", "GRAPHICS · {}", self.gfx.label()),
             self.gfx.desc(),
             Tone::Neutral,
         );
@@ -1200,7 +1230,7 @@ impl Game {
     // ---- Главный апдейт (без UI) ----
 
     pub fn update(&mut self, dt: f32, input: &InputFrame) {
-        let dt = dt.clamp(0.0, 0.05);
+        let dt = dt.clamp(0.0, 0.25);
         self.time += dt;
         let in_storm = self.run.cryo_time > 0.0 || self.run.active_event.is_some_and(|id| {
             matches!(events::EVENTS[id].id, "cryo_storm" | "blind_cut" | "ice_needles")
@@ -1234,17 +1264,29 @@ impl Game {
             Screen::Menu => {
                 // Демо-фон: состав идёт к Куполу по мосту в 4-м секторе.
                 self.menu_pos += (46.0 / 3.6) * dt;
-                if self.menu_pos > 4552.0 {
-                    self.menu_pos = 3958.0;
+                if self.menu_pos > 17450.0 {
+                    self.menu_pos = 15960.0;
         self.storm_opacity = 0.0;
                 }
             }
             Screen::Driving if self.book.page == Page::None => {
-                if self.run.lesson == 1 && self.run.time == 0.0 && !input.boost_key && !self.pedal_boost {
+                if self.run.lesson == 1 && self.run.time == 0.0 && !input.boost_key && !self.pedal_boost && self.run.cruise.is_none() {
                     return;
                 }
-                self.step_driving(dt, input);
-                self.guide(input);
+                if self.run.active_event.is_some() { return; }
+                // Частота отрисовки и ECO не влияют на прошедшее игровое время.
+                const STEP: f64 = 1.0 / 120.0;
+                self.accumulator += dt as f64;
+                while self.accumulator + 1e-9 >= STEP {
+                    self.accumulator -= STEP;
+                    self.step_driving(STEP as f32, input);
+                    self.guide(input);
+                    if self.screen != Screen::Driving || self.run.active_event.is_some()
+                        || self.book.page != Page::None {
+                        self.accumulator = 0.0;
+                        break;
+                    }
+                }
             }
             Screen::Driving => {}
             Screen::Help | Screen::Station | Screen::Paused | Screen::Outcome => {}
@@ -1295,12 +1337,12 @@ impl Game {
         } else {
             0.0
         };
-        let build = 5.8 * self.run.reactor_mult() * (1.0 - 0.62 * self.run.throttle) + aurora_feed;
-        let draw = 7.5 * self.run.throttle + if no_coal { 9.0 } else { 0.0 };
+        let build = if no_coal { aurora_feed } else { 4.35 * self.run.reactor_mult() * (1.04 - p_old * 0.006) + aurora_feed };
+        let draw = 3.55 * self.run.throttle + if no_coal { 2.0 } else { 0.0 };
         let mut p = self.run.pressure + (build - draw) * dt;
         let mut valve = false;
-        if p > 94.0 {
-            p -= 7.0 * dt;
+        if p > 96.0 || (self.run.valve_blow && p > 88.0) {
+            p -= 8.0 * dt;
             valve = true;
             self.run.fx_vent = self.run.fx_vent.max(0.3);
             // Сброс пара слегка потряхивает камеру (в MED/ULTRA).
@@ -1333,7 +1375,7 @@ impl Game {
                 self.run.fx_smash = 0.7;
                 self.toast(
                     "ЗАВАЛ РАСЧИЩЕН",
-                    format!("Тепло −{loss:.0}   /   Мораль −5"),
+                    crate::i18n::loc!("Тепло −{loss:.0}   /   Мораль −5", "Heat −{loss:.0}   /   Morale −5"),
                     Tone::Frost,
                 );
             } else {
@@ -1343,8 +1385,11 @@ impl Game {
             // --- Тяга, сопротивление, уклон, тормоз ---
             let p01 = (p_old + p) * 0.005;
             self.run.move_train(self.track.grade(self.run.pos), p01, dt);
-            self.run.time += dt;
         }
+        let step = dt + self.run.elapsed_remainder;
+        let end = self.run.time + step;
+        self.run.elapsed_remainder = step - (end - self.run.time);
+        self.run.time = end;
 
         // --- Тепло и мораль ---
         let drain = self.run.heat_rate();
@@ -1377,7 +1422,11 @@ impl Game {
             && self.screen == Screen::Driving
         {
             if let Some(idx) = events::poll(&mut self.run) {
-                self.run.active_event = Some(idx);
+                if let Some(choice) = events::ambient(&self.run, idx) {
+                    if let Some(result) = events::choose(&mut self.run, idx, choice) {
+                        self.toast(events::EVENTS[idx].title, result, Tone::Frost);
+                    } else { self.run.active_event = Some(idx); }
+                } else { self.run.active_event = Some(idx); }
                 // Утечка пара в контуре реактора: лёгкая тряска камеры при открытии.
                 if events::EVENTS[idx].id == "steam_leak" {
                     self.shake = self.shake.max(6.0);
@@ -1397,9 +1446,8 @@ impl Game {
                 self.run.morale = (self.run.morale - 6.0).max(0.0);
                 self.toast(
                     "ПЕРРОН ПРОЙДЕН",
-                    format!(
-                        "Станция «{}» осталась позади. Мораль -6.",
-                        STATION_NAMES[idx]
+                    crate::i18n::loc!("Станция «{}» осталась позади. Мораль -6.", "You passed {}. Morale −6.",
+                        tr(STATION_NAMES[idx])
                     ),
                     Tone::Alarm,
                 );
@@ -1429,7 +1477,10 @@ impl Game {
                 return;
             }
         }
-
+        if self.run.coal <= 0.0 && self.run.pressure <= 0.0 && self.run.speed < 0.05
+            && self.run.aurora_time <= 0.0 && self.run.active_event.is_none() {
+            self.finish(Outcome::Defeat(DefeatReason::Fuel));
+        }
     }
 
     fn step_hazards(&mut self, dt: f32) {
@@ -1441,6 +1492,7 @@ impl Game {
         let mut bridge_crash: Option<(usize, f32)> = None;
         // Гул ветхого моста на высокой скорости: лёгкая тряска камеры (MED/ULTRA).
         let mut bridge_rumble = 0.0f32;
+        let mass = self.run.mass();
 
         for (i, h) in self.run.hazards.iter_mut().enumerate() {
             match h.kind {
@@ -1456,21 +1508,21 @@ impl Game {
                 }
                 HazardKind::Bridge => {
                     if h.state == HazardState::Active {
-                        let on = pos >= h.pos && pos <= h.pos + h.len;
-                        if on {
-                            // Трясёт уже при подходе к лимиту и усиливается при превышении.
-                            let soft = h.limit * 0.84;
-                            if speed > soft {
-                                let t = ((speed - soft) / (h.limit * 0.16 + 1.5)).clamp(0.0, 1.0);
-                                bridge_rumble = bridge_rumble.max(1.8 + 4.4 * t);
+                        let tail = pos - TRAIN_PX / PX_PER_M;
+                        if pos >= h.pos && tail <= h.pos + h.len {
+                            // Доля состава на пролёте. Незначительное превышение даёт
+                            // предупреждение, но не накапливает повреждения.
+                            let overlap = pos.min(h.pos + h.len) - tail.max(h.pos);
+                            let load = mass * (0.32 + 0.68 * overlap / (TRAIN_PX / PX_PER_M));
+                            let excess = (speed - h.limit - 6.0).max(0.0);
+                            if speed > h.limit {
+                                bridge_rumble = bridge_rumble.max((0.4 + excess * 0.09).min(4.0));
                             }
-                            if speed > h.limit + 1.5 {
-                                h.over += dt;
-                                if h.over > BRIDGE_GRACE {
-                                    bridge_crash = Some((i, h.limit));
-                                }
+                            if excess > 0.0 {
+                                h.over += dt * load * (excess / (h.limit * 0.12 + 5.0)).powi(2);
+                                if h.over >= BRIDGE_GRACE { bridge_crash = Some((i, h.limit)); }
                             } else {
-                                h.over = (h.over - dt * 1.5).max(0.0);
+                                h.over = (h.over - dt * 0.6).max(0.0);
                             }
                         } else {
                             h.over = 0.0;
@@ -1484,6 +1536,8 @@ impl Game {
         }
 
         if let Some(i) = hit_ice {
+            self.run.cruise = None;
+            self.run.emergency = false;
             if speed >= ICE_SMASH_SPEED {
                 self.run.hazards[i].state = HazardState::Cleared;
                 self.run.speed *= 0.55;
@@ -1496,7 +1550,7 @@ impl Game {
                 self.flash = 0.55;
                 self.toast(
                     "ЗАВАЛ ПРОТАРАНЕН",
-                    format!("Повреждены двигатель и {}. Корпус −10, тепло −8, мораль −3.", car.label().to_lowercase()),
+                    crate::i18n::loc!("Повреждены двигатель и {}. Корпус −10, тепло −8, мораль −3.", "Engine and {} damaged. Hull −10, heat −8, morale −3.", tr(car.label()).to_lowercase()),
                     Tone::Brass,
                 );
                 if self.run.hull <= 0.0 {
@@ -1523,7 +1577,15 @@ impl Game {
             self.run.crashes += 1;
             self.run.hazards[i].state = HazardState::Crashed;
             self.run.hazards[i].over = 0.0;
-            self.run.speed *= 0.25;
+            self.run.emergency_stop();
+            if speed - limit >= 34.0 && speed > limit * 1.6 {
+                self.run.hazards[i].state = HazardState::Collapsed;
+                self.run.speed = 0.0;
+                self.run.hull = 0.0;
+                self.run.fx_crash = 1.5;
+                self.finish(Outcome::Defeat(DefeatReason::Bridge));
+                return;
+            }
             self.run.hull = (self.run.hull - 24.0).max(0.0);
             self.run.heat = (self.run.heat - 10.0).max(0.0);
             self.run.morale = (self.run.morale - 8.0).max(0.0);
@@ -1532,14 +1594,13 @@ impl Game {
             self.flash = 0.75;
             self.toast(
                 "АВАРИЯ НА МОСТУ",
-                format!(
-                    "Лимит {:.0} км/ч. Повреждены тормоза и {}. Корпус −24, тепло −10, мораль −8.",
-                    limit, car.label().to_lowercase()
+                crate::i18n::loc!("Лимит {:.0} км/ч. Тормоза и {}. Корпус −24, тепло −10, мораль −8.", "Limit {:.0} km/h. Brakes and {} hit. Hull −24, heat −10, morale −8.",
+                    limit, tr(car.label()).to_lowercase()
                 ),
                 Tone::Alarm,
             );
             if self.run.hull <= 0.0 {
-                self.finish(Outcome::Defeat(DefeatReason::Bridge));
+                self.finish(Outcome::Defeat(DefeatReason::Hull));
             }
         }
     }
@@ -1565,6 +1626,8 @@ impl Game {
             let run = &mut self.run;
             run.next_station = idx + 1;
             run.docked_at = Some(idx);
+            run.cruise = None;
+            run.emergency = false;
             run.stations_docked += 1;
             run.leg_stations += 1;
             run.speed = 0.0;
@@ -1599,17 +1662,15 @@ impl Game {
         self.screen = Screen::Station;
         self.shake = 0.0;
         let sub = if dh > 0 {
-            format!(
-                "+{} угля · +{} запч. · +{} морали · инженеры: корпус +{}",
+            crate::i18n::loc!("+{} угля · +{} запч. · +{} морали · инженеры: корпус +{}", "+{} coal · +{} parts · +{} morale · engineers repaired {} hull",
                 dc, dp, dm, dh
             )
         } else {
-            format!(
-                "Снабжение: +{} угля, +{} запч., +{} морали",
+            crate::i18n::loc!("Снабжение: +{} угля, +{} запч., +{} морали", "Supplies received. +{} coal, +{} parts, +{} morale",
                 dc, dp, dm
             )
         };
-        self.toast(format!("СТАНЦИЯ «{}»", STATION_NAMES[idx]), sub, Tone::Frost);
+        self.toast(crate::i18n::loc!("СТАНЦИЯ «{}»", "{} STATION", tr(STATION_NAMES[idx])), sub, Tone::Frost);
     }
 
     /// Завершение рейса (победа или поражение).
@@ -1687,7 +1748,7 @@ impl Game {
         let gained = (self.run.hull - before).round() as i32;
         self.toast(
             "РЕМОНТ КОРПУСА",
-            format!("Заплаты наложены. Корпус +{}.", gained),
+            crate::i18n::loc!("Заплаты наложены. Корпус +{}.", "Plating patched. Hull +{}.", gained),
             Tone::Frost,
         );
         true
@@ -1704,7 +1765,7 @@ impl Game {
         let gained = (self.run.heat - before).round() as i32;
         self.toast(
             "ОБОГРЕВ ВАГОНОВ",
-            format!("Батареи раскалены. Тепло +{}.", gained),
+            crate::i18n::loc!("Батареи раскалены. Тепло +{}.", "Radiators are hot. Heat +{}.", gained),
             Tone::Brass,
         );
         true
@@ -1724,8 +1785,8 @@ impl Game {
             self.run.hull = (self.run.hull + 20.0).min(self.run.max_hull());
         }
         self.toast(
-            format!("МОДЕРНИЗАЦИЯ: {}", def.name),
-            format!("Уровень {}. {}", lvl, def.effect),
+            crate::i18n::loc!("МОДЕРНИЗАЦИЯ · {}", "UPGRADE · {}", tr(def.name)),
+            crate::i18n::loc!("Уровень {}. {}", "Level {}. {}", lvl, tr(def.effect)),
             Tone::Frost,
         );
         true
@@ -1743,13 +1804,13 @@ impl Game {
         if next == 4 {
             self.toast(
                 "КУРС НА КУПОЛ",
-                format!("До Последнего Купола {} м. На перроне не разгоняться выше 40 км/ч.", d),
+                crate::i18n::loc!("До Купола {}. На последних 90 м держи до 40 км/ч.", "{} to the Dome. Keep below 40 km/h for the final 90 m.", distance(d as f32)),
                 Tone::Brass,
             );
         } else {
             self.toast(
                 "В ПУТЬ",
-                format!("Следующая станция «{}» через {} м.", STATION_NAMES[next], d),
+                crate::i18n::loc!("Следующая станция «{}» через {}.", "Next stop, {} in {}.", tr(STATION_NAMES[next]), distance(d as f32)),
                 Tone::Frost,
             );
         }
@@ -1768,7 +1829,7 @@ impl Game {
         self.run.active_event = None;
         let kind = events::EVENTS[ev_idx].kind;
         self.toast(
-            format!("ИТОГ: {}", events::EVENTS[ev_idx].title),
+            events::EVENTS[ev_idx].title,
             result,
             events::tone_of(kind),
         );
@@ -1785,12 +1846,12 @@ impl Game {
             if h.kind == HazardKind::Bridge
                 && h.state == HazardState::Active
                 && run.pos >= h.pos
-                && run.pos <= h.pos + h.len
+                && run.pos <= h.pos + h.len + TRAIN_PX / PX_PER_M
             {
                 return AheadInfo::OnBridge {
                     limit: h.limit,
                     over: (h.over / BRIDGE_GRACE).clamp(0.0, 1.0),
-                    remaining: (h.pos + h.len - run.pos).max(0.0),
+                    remaining: (h.pos + h.len + TRAIN_PX / PX_PER_M - run.pos).max(0.0),
                 };
             }
         }
@@ -1848,8 +1909,7 @@ impl Game {
         if run.cryo_time > 0.0 {
             let vis = (1.0 - 0.62 * (run.cryo_time / 1.2).clamp(0.0, 1.0)) * 100.0;
             return AlertInfo {
-                text: format!(
-                    "КРИО-ШТОРМ -65°C · ВИДИМОСТЬ {:.0}% · ТЕПЛО ГОРИТ · {:.0} С",
+                text: crate::i18n::loc!("КРИО-ШТОРМ -65°C · ВИДИМОСТЬ {:.0}% · ТЕПЛО ГОРИТ · {:.0} С", "DEEP FREEZE −65°C · VISIBILITY {:.0}% · HEAT LOSS · {:.0} S",
                     vis,
                     run.cryo_time.ceil()
                 ),
@@ -1859,8 +1919,7 @@ impl Game {
         }
         if run.aurora_time > 0.0 {
             return AlertInfo {
-                text: format!(
-                    "СЕВЕРНОЕ СИЯНИЕ · РЕАКТОР ЗАРЯЖАЕТСЯ · {:.0} С",
+                text: crate::i18n::loc!("СЕВЕРНОЕ СИЯНИЕ · РЕАКТОР ЗАРЯЖАЕТСЯ · {:.0} С", "AURORA · REACTOR CHARGING · {:.0} S",
                     run.aurora_time.ceil()
                 ),
                 tone: Tone::Frost,
@@ -1869,8 +1928,7 @@ impl Game {
         }
         if run.tailwind_time > 0.0 {
             return AlertInfo {
-                text: format!(
-                    "ПОПУТНЫЙ ВЕТЕР · УГОЛЬ НЕ РАСХОДУЕТСЯ · {:.0} С",
+                text: crate::i18n::loc!("ПОПУТНЫЙ ВЕТЕР · УГОЛЬ НЕ РАСХОДУЕТСЯ · {:.0} С", "TAILWIND · NO COAL USE · {:.0} S",
                     run.tailwind_time.ceil()
                 ),
                 tone: Tone::Frost,
@@ -1879,8 +1937,7 @@ impl Game {
         }
         if run.punch_time > 0.0 {
             return AlertInfo {
-                text: format!(
-                    "ПРАЗДНИЧНЫЙ ПУНШ · ТЕПЛО БЕРЕЖЁТСЯ · {:.0} С",
+                text: crate::i18n::loc!("ПРАЗДНИЧНЫЙ ПУНШ · ТЕПЛО БЕРЕЖЁТСЯ · {:.0} С", "WINTER PUNCH · REDUCED HEAT LOSS · {:.0} S",
                     run.punch_time.ceil()
                 ),
                 tone: Tone::Brass,
@@ -1893,9 +1950,9 @@ impl Game {
             else if front.fog > 0.48 { "ТУМАН" }
             else if front.snow < 0.14 { "ЗАТИШЬЕ" }
             else { "СНЕГ" };
-        let base = format!("{}/5 · {} · {} · ТЕПЛО ×{:.2}", s + 1, SECTOR_NAMES[s], weather, run.weather());
+        let base = crate::i18n::loc!("{}/5 · {} · {} · ТЕПЛО ×{:.2}", "{}/5 · {} · {} · HEAT LOSS ×{:.2}", s + 1, tr(SECTOR_NAMES[s]), tr(weather), run.weather());
         let text = if run.engineers > 0 {
-            format!("{} · ИНЖ. {}", base, run.engineers)
+            crate::i18n::loc!("{} · ИНЖ. {}", "{} · ENG. {}", base, run.engineers)
         } else {
             base
         };
@@ -1906,150 +1963,50 @@ impl Game {
         }
     }
 
-    /// Строка тревоги/подсказки для HUD в режиме движения.
+    // Показываем ориентир заранее. На красный переходим, когда до начала
+    // штатного торможения остаётся меньше 2,5 секунд реакции машиниста.
     pub fn alert(&self) -> AlertInfo {
-        let run = &self.run;
-        if let Some(rem) = run.clearing {
-            return AlertInfo {
-                text: format!("РАСЧИСТКА ЗАВАЛА... {:.1} С", rem.max(0.0)),
-                tone: Tone::Brass,
-                blink: false,
-            };
+        let r = &self.run;
+        let notice = |text, tone| AlertInfo { text, tone, blink: matches!(tone, Tone::Alarm) };
+        if let Some(rem) = r.clearing {
+            return notice(crate::i18n::loc!("РАСЧИСТКА ЗАВАЛА · {:.1} С", "CLEARING ICE · {:.1} S", rem), Tone::Brass);
         }
-        match self.ahead_info() {
-            AheadInfo::OnBridge { limit, over, .. } => {
-                if run.speed > limit + 0.5 || over > 0.0 {
-                    AlertInfo {
-                        text: format!(
-                            "МОСТ: СНИЗИТЬ СКОРОСТЬ! ЛИМИТ {} КМ/Ч",
-                            limit as i32
-                        ),
-                        tone: Tone::Alarm,
-                        blink: true,
-                    }
-                } else {
-                    AlertInfo {
-                        text: format!(
-                            "МОСТ · ЛИМИТ {} КМ/Ч · СКОРОСТЬ В НОРМЕ",
-                            limit as i32
-                        ),
-                        tone: Tone::Frost,
-                        blink: false,
-                    }
-                }
+        if r.emergency { return notice("ЭКСТРЕННОЕ ТОРМОЖЕНИЕ".into(), Tone::Alarm); }
+        let (name, dist, target, margin) = match self.ahead_info() {
+            AheadInfo::OnBridge { limit, remaining, over } => {
+                let label = if over > 0.0 { "ПЕРЕГРУЗКА" } else { "МОСТ" };
+                return notice(crate::i18n::loc!("{} · {:.0} КМ/Ч · ДО СХОДА ХВОСТА {}", "{} · {:.0} KM/H · REAR CLEARS IN {}", tr(label), limit, distance(remaining)),
+                    if r.speed > limit { Tone::Alarm } else { Tone::Frost });
             }
-            AheadInfo::Ice { dist } => {
-                if dist > 95.0 {
-                    self.weather_alert()
-                } else if run.speed >= ICE_SMASH_SPEED {
-                    AlertInfo {
-                        text: format!(
-                            "ЗАВАЛ ЧЕРЕЗ {} М · ТАРАН НА {} КМ/Ч",
-                            dist.round() as i32,
-                            ICE_SMASH_SPEED as i32
-                        ),
-                        tone: Tone::Brass,
-                        blink: false,
-                    }
-                } else if dist <= 45.0 {
-                    AlertInfo {
-                        text: format!(
-                            "ЗАВАЛ ЧЕРЕЗ {} М · ТОРМОЗ И РАСЧИСТКА (3 С)",
-                            dist.round() as i32
-                        ),
-                        tone: Tone::Alarm,
-                        blink: true,
-                    }
-                } else {
-                    AlertInfo {
-                        text: format!(
-                            "ЗАВАЛ ЧЕРЕЗ {} М · ТАРАН 40+ ИЛИ РАСЧИСТКА",
-                            dist.round() as i32
-                        ),
-                        tone: Tone::Frost,
-                        blink: false,
-                    }
-                }
-            }
-            AheadInfo::Bridge { dist, limit } => {
-                if dist > 120.0 {
-                    self.weather_alert()
-                } else if run.speed > limit + 0.5 {
-                    AlertInfo {
-                        text: format!(
-                            "ВПЕРЕДИ МОСТ · ЛИМИТ {} КМ/Ч · СБРОСЬ СКОРОСТЬ",
-                            limit as i32
-                        ),
-                        tone: Tone::Alarm,
-                        blink: true,
-                    }
-                } else {
-                    AlertInfo {
-                        text: format!(
-                            "ВПЕРЕДИ МОСТ ЧЕРЕЗ {} М · ЛИМИТ {} КМ/Ч",
-                            dist.round() as i32,
-                            limit as i32
-                        ),
-                        tone: Tone::Frost,
-                        blink: false,
-                    }
-                }
-            }
-            AheadInfo::Dome { dist } => {
+            AheadInfo::Ice { dist } => ("ЗАВАЛ", dist, 35.0, 12.0),
+            AheadInfo::Bridge { dist, limit } => (
+                if limit >= 90.0 { "МОСТ" } else if limit >= 65.0 { "СТАРЫЙ МОСТ" }
+                else if limit >= 40.0 { "СЛАБЫЙ МОСТ" } else { "АВАРИЙНЫЙ МОСТ" }, dist, limit, 8.0),
+            AheadInfo::Station { dist, name, .. } => {
                 if dist <= ZONE_BEFORE {
-                    AlertInfo {
-                        text: format!(
-                            "ФИНАЛЬНЫЙ ПЕРРОН · ДЕРЖАТЬ НЕ ВЫШЕ {} КМ/Ч",
-                            FINAL_SAFE_SPEED as i32
-                        ),
-                        tone: if run.speed > FINAL_SAFE_SPEED - 8.0 {
-                            Tone::Brass
-                        } else {
-                            Tone::Frost
-                        },
-                        blink: run.speed > FINAL_SAFE_SPEED - 8.0,
-                    }
-                } else if dist <= 460.0 {
-                    AlertInfo {
-                        text: format!(
-                            "ПОСЛЕДНИЙ КУПОЛ ЧЕРЕЗ {} М · ПЕРРОН НЕ ВЫШЕ {} КМ/Ч",
-                            dist.round() as i32,
-                            FINAL_SAFE_SPEED as i32
-                        ),
-                        tone: Tone::Brass,
-                        blink: false,
-                    }
-                } else {
-                    self.weather_alert()
+                    return notice("ПЕРРОН · ОСТАНОВИСЬ ДЛЯ СНАБЖЕНИЯ".into(), Tone::Brass);
                 }
+                (name, dist, 0.0, 16.0)
             }
-            AheadInfo::Station { dist, idx, .. } => {
-                let st = STATION_POS[idx];
-                if run.pos >= st - ZONE_BEFORE && run.pos <= st + ZONE_AFTER {
-                    AlertInfo {
-                        text: format!(
-                            "ЗОНА ПЕРРОНА · ОСТАНОВИТЬСЯ (СКОРОСТЬ {:.0} КМ/Ч)",
-                            run.speed
-                        ),
-                        tone: Tone::Frost,
-                        blink: false,
-                    }
-                } else if dist <= 170.0 {
-                    AlertInfo {
-                        text: format!(
-                            "СТАНЦИЯ «{}» ЧЕРЕЗ {} М · ЗОНА ПЕРРОНА",
-                            STATION_NAMES[idx],
-                            dist.round() as i32
-                        ),
-                        tone: Tone::Frost,
-                        blink: false,
-                    }
-                } else {
-                    self.weather_alert()
-                }
+            AheadInfo::Dome { dist } => ("КУПОЛ", dist, FINAL_SAFE_SPEED, ZONE_BEFORE + 10.0),
+            AheadInfo::Clear => return self.weather_alert(),
+        };
+        if dist < 1050.0 {
+            let reaction = (r.speed * 2.5 / 3.6).min(if target == 0.0 { 64.0 } else { 120.0 });
+            let brake = self.braking_distance(target);
+            let danger = r.speed > target + 0.4 && dist <= brake + reaction + margin;
+            if danger || dist < 430.0 + brake + margin {
+                let action = if danger { "ТОРМОЗИ" } else if target == 0.0 { "СТОП" } else { "ЛИМИТ" };
+                let goal = if target > 0.0 { format!("{target:.0} {}",tr("КМ/Ч")) } else { String::new() };
+                return notice(format!("{} · {} · {} {}", tr(name), distance(dist), tr(action), goal),
+                    if danger { Tone::Alarm } else { Tone::Brass });
             }
-            AheadInfo::Clear => self.weather_alert(),
         }
+        let warning = if r.coal < 10.0 { "МАЛО УГЛЯ · СБРОСЬ ТЯГУ" }
+            else if r.heat < 20.0 { "ХОЛОД · ПАДАЕТ МОРАЛЬ" }
+            else if r.pressure < 20.0 { "НИЗКОЕ ДАВЛЕНИЕ · СБРОСЬ ТЯГУ" }
+            else { return self.weather_alert(); };
+        notice(warning.into(), Tone::Alarm)
     }
 
     /// Параметры сцены для рендера.
@@ -2152,21 +2109,21 @@ mod tests {
         // Профиль не должен уходить в бесконечность.
         for i in 0..=(TRACK_MAX as usize / 50) {
             let h = track.height(i as f32 * 50.0);
-            assert!(h.abs() < 40.0, "height at {} = {}", i * 50, h);
+            assert!(h.abs() < 60.0, "height at {} = {}", i * 50, h);
         }
     }
 
     #[test]
     fn track_has_five_sectors_and_hazards_fit() {
         assert_eq!(sector_index(0.0), 0);
-        assert_eq!(sector_index(999.0), 0);
-        assert_eq!(sector_index(1000.0), 1);
-        assert_eq!(sector_index(5000.0), 4);
+        assert_eq!(sector_index(3999.0), 0);
+        assert_eq!(sector_index(4000.0), 1);
+        assert_eq!(sector_index(20000.0), 4);
         let hazards = build_hazards();
         assert_eq!(hazards.len(), 10);
         for s in 0..5 {
-            let lo = s as f32 * 1000.0;
-            let hi = lo + 1000.0;
+            let lo = s as f32 * 4000.0;
+            let hi = lo + 4000.0;
             assert!(
                 hazards.iter().any(|h| h.pos >= lo && h.pos < hi),
                 "sector {} has no hazards",
@@ -2191,7 +2148,7 @@ mod tests {
     fn braking_stops_the_train() {
         let mut game = Game::new();
         game.start_run();
-        // Разгоняемся до первого завала (452 м) и до ивента (560 м) не доезжаем.
+        // Разгоняемся на свободном участке перед первым событием.
         drive(&mut game, 6.0, true, false);
         let v = game.run.speed;
         assert!(v > 22.0, "speed {}", v);
@@ -2204,10 +2161,10 @@ mod tests {
         // Таран на скорости.
         let mut game = Game::new();
         game.start_run();
-        game.run.pos = 430.0;
+        game.run.pos = 1618.0;
         game.run.speed = 48.0;
         game.run.pressure = 80.0;
-        mark_events_before(&mut game, 430.0);
+        mark_events_before(&mut game, 1618.0);
         drive(&mut game, 3.0, true, false);
         let ice0 = game.run.hazards[0].clone();
         assert_eq!(ice0.kind, HazardKind::IceDrift);
@@ -2217,11 +2174,11 @@ mod tests {
         // Медленный подход: остановка и расчистка.
         let mut game = Game::new();
         game.start_run();
-        game.run.pos = 444.0;
+        game.run.pos = 1632.0;
         game.run.speed = 12.0;
         game.run.throttle = 0.0;
         game.run.pressure = 0.0;
-        mark_events_before(&mut game, 444.0);
+        mark_events_before(&mut game, 1632.0);
         let input = InputFrame::default();
         let mut guard = 0;
         while game.run.speed > 5.0 && guard < 600 {
@@ -2254,8 +2211,8 @@ mod tests {
     fn events_fire_once_and_choices_apply() {
         let mut game = Game::new();
         game.start_run();
-        game.run.pos = 560.0;
-        mark_events_before(&mut game, 560.0);
+        game.run.pos = 2240.0;
+        mark_events_before(&mut game, 2240.0);
         // Один шаг физики должен поднять модалку утечки пара.
         game.update(1.0 / 60.0, &InputFrame::default());
         let ev_idx = game.run.active_event.expect("event fired");
@@ -2359,10 +2316,10 @@ mod tests {
         assert!(game.run.engine_mult() < base_mult);
         assert!((game.run.engine_mult() - base_mult * 0.92).abs() < 1e-4);
         // На станции инженеры бесплатно ремонтируют корпус.
-        game.run.pos = 914.0;
+        game.run.pos = 3914.0;
         game.run.speed = 0.5;
         game.run.hull = 40.0;
-        mark_events_before(&mut game, 914.0);
+        mark_events_before(&mut game, 3914.0);
         game.update(1.0 / 60.0, &InputFrame::default());
         assert_eq!(game.screen, Screen::Station);
         assert!((game.run.hull - 52.0).abs() < 0.6, "hull {}", game.run.hull);
@@ -2370,10 +2327,10 @@ mod tests {
         // Без инженеров корпус на станции не ремонтируется сам.
         let mut g2 = Game::new();
         g2.start_run();
-        g2.run.pos = 914.0;
+        g2.run.pos = 3914.0;
         g2.run.speed = 0.5;
         g2.run.hull = 40.0;
-        mark_events_before(&mut g2, 914.0);
+        mark_events_before(&mut g2, 3914.0);
         g2.update(1.0 / 60.0, &InputFrame::default());
         assert_eq!(g2.screen, Screen::Station);
         assert!((g2.run.hull - 40.0).abs() < 0.01, "hull {}", g2.run.hull);
@@ -2389,10 +2346,10 @@ mod tests {
             .unwrap();
         game.run.fired_events = events::EVENTS
             .iter()
-            .filter(|e| e.trigger_m < 3760.0)
+            .filter(|e| e.trigger_m < 15040.0)
             .map(|e| e.id)
             .collect();
-        game.run.pos = 3760.0;
+        game.run.pos = 15040.0;
         game.update(1.0 / 60.0, &InputFrame::default());
         assert_eq!(game.run.active_event, Some(idx));
         let lvl0 = game.run.upgrade_level(UpgradeId::Hull);
@@ -2431,9 +2388,9 @@ mod tests {
     fn docking_requires_stopping_in_perron_zone() {
         let mut game = Game::new();
         game.start_run();
-        game.run.pos = 914.0; // зона перрона начинается с 910 м
+        game.run.pos = 3914.0; // зона перрона начинается с 3910 м
         game.run.speed = 0.5;
-        mark_events_before(&mut game, 914.0);
+        mark_events_before(&mut game, 3914.0);
         game.update(1.0 / 60.0, &InputFrame::default());
         assert_eq!(game.screen, Screen::Station);
         assert_eq!(game.run.docked_at, Some(0));
@@ -2449,10 +2406,10 @@ mod tests {
     fn missing_station_advances_target_and_hurts_morale() {
         let mut game = Game::new();
         game.start_run();
-        game.run.pos = 1050.0;
+        game.run.pos = 4050.0;
         game.run.speed = 30.0;
         game.run.morale = 70.0;
-        mark_events_before(&mut game, 1050.0);
+        mark_events_before(&mut game, 4050.0);
         for _ in 0..40 {
             game.update(1.0 / 60.0, &InputFrame::default());
             if game.run.next_station > 0 {
@@ -2469,9 +2426,9 @@ mod tests {
         let mut game = Game::new();
         game.start_run();
         game.run.next_station = 4;
-        game.run.pos = 4925.0; // финальная зона торможения начинается с 4910 м
+        game.run.pos = 19925.0; // финальная зона торможения начинается с 19910 м
         game.run.speed = 50.0;
-        mark_events_before(&mut game, 4925.0);
+        mark_events_before(&mut game, 19925.0);
         game.update(1.0 / 60.0, &InputFrame::default());
         assert_eq!(
             game.run.outcome,
@@ -2481,9 +2438,9 @@ mod tests {
         let mut game = Game::new();
         game.start_run();
         game.run.next_station = 4;
-        game.run.pos = 4998.0;
+        game.run.pos = 19998.0;
         game.run.speed = 25.0;
-        mark_events_before(&mut game, 4998.0);
+        mark_events_before(&mut game, 19998.0);
         for _ in 0..30 {
             game.update(1.0 / 60.0, &InputFrame::default());
             if game.run.outcome.is_some() {
@@ -2492,5 +2449,87 @@ mod tests {
         }
         assert_eq!(game.run.outcome, Some(Outcome::Victory));
         assert_eq!(game.screen, Screen::Outcome);
+    }
+}
+
+#[cfg(test)]
+mod simulation {
+    use super::*;
+    #[test]
+    fn speed_and_time_are_independent_of_render_rate() {
+        let mut reference = None;
+        for fps in [15, 30, 60, 90, 120] {
+            let mut g = Game::new();
+            g.start_run();
+            let drive = InputFrame { boost_key: true, ..Default::default() };
+            g.run.fired_events = events::EVENTS.iter().map(|e| e.id).collect();
+            for _ in 0..45 * fps { g.update(1.0 / fps as f32, &drive); }
+            println!("{fps} FPS: {:.2}s, {:.2}m, {:.2} km/h", g.run.time, g.run.pos, g.run.speed);
+            assert!((g.run.time - 45.0).abs() < 0.01);
+            assert!(g.run.speed > 95.0);
+            assert_eq!(*reference.get_or_insert(g.run.pos), g.run.pos);
+            for (v, seconds) in [(36.0, 10), (72.0, 5)] {
+                g.start_run();
+                g.run.speed = v;
+                g.run.cruise = Some(v);
+                // Разрешаем регулятору установить тягу до начала отсчёта.
+                for _ in 0..fps * 5 { g.update(1.0 / fps as f32, &InputFrame::default()); }
+                let start = g.run.pos;
+                for _ in 0..fps * seconds { g.update(1.0 / fps as f32, &InputFrame::default()); }
+                assert!((g.run.pos - start - 100.0).abs() < 0.1);
+            }
+        }
+    }
+
+    #[test]
+    fn cruise_cancellation_emergency_and_exhausted_fuel() {
+        let mut g = Game::new();
+        g.start_run();
+        g.run.toggle_cruise();
+        assert_eq!(g.run.cruise, Some(85.0));
+        g.run.speed = 85.0;
+        g.update(0.05, &InputFrame { brake_key: true, ..Default::default() });
+        assert!(g.run.cruise.is_none());
+        g.run.toggle_cruise();
+        let normal = g.stopping_distance();
+        g.run.emergency_stop();
+        let emergency = g.stopping_distance();
+        assert!(emergency < normal * 0.8 && g.run.cruise.is_none());
+        for _ in 0..160 {
+            g.update(0.05, &InputFrame::default());
+            if !g.run.emergency { break; }
+        }
+        assert_eq!(g.run.speed, 0.0);
+        assert!((g.run.pos - emergency).abs() < 2.0);
+        g.start_run();
+        g.run.coal = 0.0;
+        g.run.pressure = 0.0;
+        g.update(0.05, &InputFrame { boost_key: true, ..Default::default() });
+        assert_eq!(g.run.outcome, Some(Outcome::Defeat(DefeatReason::Fuel)));
+    }
+
+    #[test]
+    fn bridge_load_tail_damage_and_collapse() {
+        let mut g = Game::new();
+        g.start_run();
+        let h = g.run.hazards[8].clone();
+        g.run.pos = h.pos + h.len + 10.0;
+        g.run.speed = h.limit + 5.0;
+        g.step_hazards(15.0);
+        assert!(matches!(g.ahead_info(), AheadInfo::OnBridge {..}));
+        assert_eq!(g.run.hazards[8].over, 0.0);
+        g.run.speed = h.limit + 23.0;
+        g.step_hazards(0.1);
+        assert_eq!(g.run.crashes, 0);
+        g.step_hazards(3.0);
+        assert_eq!(g.run.hazards[8].state, HazardState::Crashed);
+        assert!(g.run.emergency && g.run.hull < 100.0 && g.run.outcome.is_none());
+        g.start_run();
+        g.run.pos = h.pos + 80.0;
+        g.run.speed = 100.0;
+        g.step_hazards(1.0);
+        assert_eq!(g.run.hazards[8].state, HazardState::Collapsed);
+        assert_eq!(g.run.outcome, Some(Outcome::Defeat(DefeatReason::Bridge)));
+        assert_eq!(g.run.speed, 0.0);
     }
 }

@@ -50,7 +50,7 @@ pub(super) const fn catalogue() -> [GameEvent; SLOTS * 3] {
 }
 
 const ALTERNATIVES: [[Story; 2]; SLOTS] = [
-    // 220 м. Буран.
+    // 880 м. Буран.
     [
         Story {
             id: "blind_cut",
@@ -85,7 +85,7 @@ const ALTERNATIVES: [[Story; 2]; SLOTS] = [
             ],
         },
     ],
-    // 560 м. Неисправность в составе.
+    // 2240 м. Неисправность в составе.
     [
         Story {
             id: "hot_axle",
@@ -120,7 +120,7 @@ const ALTERNATIVES: [[Story; 2]; SLOTS] = [
             ],
         },
     ],
-    // 1140 м. Путевые работы.
+    // 4560 м. Путевые работы.
     [
         Story {
             id: "snow_plough",
@@ -155,7 +155,7 @@ const ALTERNATIVES: [[Story; 2]; SLOTS] = [
             ],
         },
     ],
-    // 2150 м. Переправа.
+    // 8600 м. Переправа.
     [
         Story {
             id: "ferry_chain",
@@ -190,7 +190,7 @@ const ALTERNATIVES: [[Story; 2]; SLOTS] = [
             ],
         },
     ],
-    // 2760 м. Экипаж.
+    // 11040 м. Экипаж.
     [
         Story {
             id: "night_shift",
@@ -225,7 +225,7 @@ const ALTERNATIVES: [[Story; 2]; SLOTS] = [
             ],
         },
     ],
-    // 4700 м. Последний выбор.
+    // 18800 м. Последний выбор.
     [
         Story {
             id: "last_post",
@@ -260,7 +260,7 @@ const ALTERNATIVES: [[Story; 2]; SLOTS] = [
             ],
         },
     ],
-    // 820 м. Ресурсы перед первой остановкой.
+    // 3280 м. Ресурсы перед первой остановкой.
     [
         Story {
             id: "wind_mill",
@@ -292,7 +292,7 @@ const ALTERNATIVES: [[Story; 2]; SLOTS] = [
             ],
         },
     ],
-    // 1420 м. Путевая бригада.
+    // 5680 м. Путевая бригада.
     [
         Story {
             id: "repair_yard",
@@ -327,7 +327,7 @@ const ALTERNATIVES: [[Story; 2]; SLOTS] = [
             ],
         },
     ],
-    // 1710 м. Полярное сияние.
+    // 6840 м. Полярное сияние.
     [
         Story {
             id: "green_signal",
@@ -356,7 +356,7 @@ const ALTERNATIVES: [[Story; 2]; SLOTS] = [
             ],
         },
     ],
-    // 2420 м. Источник тепла.
+    // 9680 м. Источник тепла.
     [
         Story {
             id: "bath_train",
@@ -391,7 +391,7 @@ const ALTERNATIVES: [[Story; 2]; SLOTS] = [
             ],
         },
     ],
-    // 3080 м. Находка в снегу.
+    // 12320 м. Находка в снегу.
     [
         Story {
             id: "medical_drop",
@@ -426,7 +426,7 @@ const ALTERNATIVES: [[Story; 2]; SLOTS] = [
             ],
         },
     ],
-    // 3320 м. Украшенная ель.
+    // 13280 м. Украшенная ель.
     [
         Story {
             id: "tree_switch",
@@ -461,7 +461,7 @@ const ALTERNATIVES: [[Story; 2]; SLOTS] = [
             ],
         },
     ],
-    // 3760 м. Салют.
+    // 15040 м. Салют.
     [
         Story {
             id: "sky_clock",
@@ -496,7 +496,7 @@ const ALTERNATIVES: [[Story; 2]; SLOTS] = [
             ],
         },
     ],
-    // 4080 м. Ящик с термосами.
+    // 16320 м. Ящик с термосами.
     [
         Story {
             id: "thermos_exchange",
@@ -531,7 +531,7 @@ const ALTERNATIVES: [[Story; 2]; SLOTS] = [
             ],
         },
     ],
-    // 4440 м. Праздничная помощь.
+    // 17760 м. Праздничная помощь.
     [
         Story {
             id: "brass_band",

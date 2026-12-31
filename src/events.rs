@@ -4,6 +4,7 @@
 //! Для новых рейсов берём по две встречи на сектор. Старые планы остаются в силе.
 
 use nanorand::{Rng, WyRand};
+use crate::i18n::tr;
 use crate::state::{upgrade_name, Run, Tone, UpgradeId};
 
 /// Тип события (влияет на цвет и подпись в модалке).
@@ -65,11 +66,11 @@ impl Requirement {
 
     pub fn label(&self) -> String {
         match *self {
-            Requirement::Parts(n) => format!("Нужно запчастей: {}", fmt_num(n)),
-            Requirement::Coal(n) => format!("Нужно угля: {}", fmt_num(n)),
-            Requirement::Heat(n) => format!("Нужно тепла: {}", fmt_num(n)),
-            Requirement::Morale(n) => format!("Нужна мораль: {}", fmt_num(n)),
-            Requirement::Upgrade(id) => format!("Нужно: {} ур. 1+", upgrade_name(id)),
+            Requirement::Parts(n) => format!("{} {}", tr("Нужно запчастей:"), fmt_num(n)),
+            Requirement::Coal(n) => format!("{} {}", tr("Нужно угля:"), fmt_num(n)),
+            Requirement::Heat(n) => format!("{} {}", tr("Нужно тепла:"), fmt_num(n)),
+            Requirement::Morale(n) => format!("{} {}", tr("Нужна мораль:"), fmt_num(n)),
+            Requirement::Upgrade(id) => format!("{} {} {} 1+", tr("Нужно:"), tr(upgrade_name(id)), tr("ур.")),
         }
     }
 }
@@ -166,7 +167,7 @@ impl EventEffect {
         push_delta(&mut out, self.hull, "КОРПУС");
         if let Some(id) = self.upgrade {
             out.push(EffectTag {
-                text: format!("+1 УР. {}", upgrade_name(id)),
+                text: format!("+1 {} {}", tr("УР."), tr(upgrade_name(id))),
                 sign: 1,
             });
         }
@@ -178,20 +179,20 @@ impl EventEffect {
             let sign = if self.engineers > 0 { 1 } else { -1 };
             let s = if self.engineers > 0 { "+" } else { "-" };
             out.push(EffectTag {
-                text: format!("{}{} ИНЖЕНЕРА", s, self.engineers.abs()),
+                text: format!("{}{} {}", s, self.engineers.abs(), tr("ИНЖЕНЕРА")),
                 sign,
             });
         }
         push_delta(&mut out, self.speed_add, "СКОРОСТЬ");
         if self.speed_scale > 0.0 && (self.speed_scale - 1.0).abs() > 0.001 {
             out.push(EffectTag {
-                text: format!("x{:.2} СКОРОСТЬ", self.speed_scale),
+                text: format!("x{:.2} {}", self.speed_scale, tr("СКОРОСТЬ")),
                 sign: if self.speed_scale < 1.0 { -1 } else { 1 },
             });
         }
         if out.is_empty() {
             out.push(EffectTag {
-                text: "БЕЗ ПОСЛЕДСТВИЙ".to_string(),
+                text: tr("БЕЗ ПОСЛЕДСТВИЙ").into_owned(),
                 sign: 0,
             });
         }
@@ -221,7 +222,7 @@ fn push_delta(out: &mut Vec<EffectTag>, v: f32, name: &str) {
         let sign = if v > 0.0 { 1 } else { -1 };
         let s = if v > 0.0 { "+" } else { "-" };
         out.push(EffectTag {
-            text: format!("{}{} {}", s, fmt_num(v.abs()), name),
+            text: format!("{}{} {}", s, fmt_num(v.abs()), tr(name)),
             sign,
         });
     }
@@ -230,7 +231,7 @@ fn push_delta(out: &mut Vec<EffectTag>, v: f32, name: &str) {
 fn push_timer(out: &mut Vec<EffectTag>, secs: f32, name: &str, sign: i8) {
     if secs > 0.001 {
         out.push(EffectTag {
-            text: format!("{} {:.0} С", name, secs),
+            text: format!("{} {:.0} {}", tr(name), secs, tr("С")),
             sign,
         });
     }
@@ -274,7 +275,7 @@ const BASE: [GameEvent; SLOTS] = [
     // -----------------------------------------------------------------------
     GameEvent {
         id: "cryo_storm",
-        trigger_m: 220.0,
+        trigger_m: 880.0,
         kind: EventKind::Bad,
         title: "КРИО-ШТОРМ -65°C",
         body: "Термометр за бортом провалился ниже -65°C. Ветер гонит сплошную стену снега, видимость падает до десятков метров, а котёл пожирает уголь, чтобы удержать тепло в вагонах.",
@@ -323,7 +324,7 @@ const BASE: [GameEvent; SLOTS] = [
     },
     GameEvent {
         id: "steam_leak",
-        trigger_m: 560.0,
+        trigger_m: 2240.0,
         kind: EventKind::Bad,
         title: "УТЕЧКА ПАРА В КОНТУРЕ РЕАКТОРА",
         body: "На перегоне лопнул паропровод реакторного контура. Из щели между вагонами бьёт горячий пар, давление в котле садится, а в жилом уже подступает мороз. Механик ждёт приказа, переминаясь с ноги на ногу.",
@@ -369,7 +370,7 @@ const BASE: [GameEvent; SLOTS] = [
     },
     GameEvent {
         id: "ice_collapse",
-        trigger_m: 1140.0,
+        trigger_m: 4560.0,
         kind: EventKind::Bad,
         title: "ЛЕДЯНОЙ ОБВАЛ НА ПУТЯХ",
         body: "Со склона прямо на полотно сошла лавина льда и снега. Впереди — глухая белая пробка. Можно ударить в неё на скорости или встать и расчистить путь.",
@@ -416,7 +417,7 @@ const BASE: [GameEvent; SLOTS] = [
     },
     GameEvent {
         id: "bridge_crack",
-        trigger_m: 2150.0,
+        trigger_m: 8600.0,
         kind: EventKind::Bad,
         title: "ТРЕЩИНА НА ВЕТХОМ МОСТУ",
         body: "На подходе к старым фермам механик замечает на опоре свежую трещину. Конструкция ещё держит, но лишний удар на скорости может её добить. Решать нужно сейчас.",
@@ -462,7 +463,7 @@ const BASE: [GameEvent; SLOTS] = [
     },
     GameEvent {
         id: "cold_mutiny",
-        trigger_m: 2760.0,
+        trigger_m: 11040.0,
         kind: EventKind::Bad,
         title: "ХОЛОДНЫЙ БУНТ В ЖИЛОМ ВАГОНЕ",
         body: "В жилом вагоне вспыхнул бунт: замёрзшие люди требуют остановить состав и затопить печи, пока кто-нибудь не замёрз насмерть. Зачинщики уже забаррикадировали тамбур.",
@@ -506,7 +507,7 @@ const BASE: [GameEvent; SLOTS] = [
     },
     GameEvent {
         id: "distress_signal",
-        trigger_m: 4700.0,
+        trigger_m: 18800.0,
         kind: EventKind::Bad,
         title: "СИГНАЛ БЕДСТВИЯ У ПУТЕЙ",
         body: "У обочины мигает аварийный маяк: двое замерзших инженеров из разбитой экспедиции жмутся друг к другу у сломанной буровой. Они просят взять их на борт. Места в вагоне мало, но их руки умеют чинить машины.",
@@ -554,7 +555,7 @@ const BASE: [GameEvent; SLOTS] = [
     // -----------------------------------------------------------------------
     GameEvent {
         id: "tailwind",
-        trigger_m: 820.0,
+        trigger_m: 3280.0,
         kind: EventKind::Good,
         title: "ПОПУТНЫЙ ВЕТЕР С ПЕРЕВАЛА",
         body: "С перевала срывается тёплый попутный ветер: он толкает состав в спину и уносит метель. Пока поток держится, топку можно почти не кормить.",
@@ -589,7 +590,7 @@ const BASE: [GameEvent; SLOTS] = [
     },
     GameEvent {
         id: "abandoned_convoy",
-        trigger_m: 1420.0,
+        trigger_m: 5680.0,
         kind: EventKind::Good,
         title: "БРОШЕННЫЙ ЭШЕЛОН СНАБЖЕНИЯ",
         body: "За поворотом — мёртвый разъезд. На запасном пути стоит брошенный эшелон снабжения, припорошённый снегом. В бункере ещё чернеет уголь, в тамбуре — ящики с запчастями, а из теплушки доносится стук изнутри.",
@@ -633,7 +634,7 @@ const BASE: [GameEvent; SLOTS] = [
     },
     GameEvent {
         id: "aurora",
-        trigger_m: 1710.0,
+        trigger_m: 6840.0,
         kind: EventKind::Good,
         title: "СЕВЕРНОЕ СИЯНИЕ (АВРОРА)",
         body: "Небо над пустошью вспыхивает изумрудно-бирюзовыми полотнами. Северное сияние заливает снег холодным светом, а стрелка реактора сама ползёт вверх: ионизированный воздух будто подпитывает контур.",
@@ -667,7 +668,7 @@ const BASE: [GameEvent; SLOTS] = [
     },
     GameEvent {
         id: "geothermal",
-        trigger_m: 2420.0,
+        trigger_m: 9680.0,
         kind: EventKind::Good,
         title: "ГЕОТЕРМАЛЬНЫЙ РАЗЛОМ",
         body: "Под настом слышится глухой гул, и в снегу открывается трещина с паром. Из разлома тянет живым теплом — достаточно сбавить ход и подставить трубы теплообменника.",
@@ -714,7 +715,7 @@ const BASE: [GameEvent; SLOTS] = [
     },
     GameEvent {
         id: "radio_beacon",
-        trigger_m: 3080.0,
+        trigger_m: 12320.0,
         kind: EventKind::Good,
         title: "РАДИОМАЯК СТАРОЙ ЭКСПЕДИЦИИ",
         body: "В эфире пробивается зацикленная морзянка: у насыпи работает радиомаяк экспедиции, ушедшей за Купол много лет назад. Под снегом рядом с ним — герметичный контейнер с картами и снаряжением.",
@@ -761,7 +762,7 @@ const BASE: [GameEvent; SLOTS] = [
     // -----------------------------------------------------------------------
     GameEvent {
         id: "polar_star",
-        trigger_m: 3320.0,
+        trigger_m: 13280.0,
         kind: EventKind::NewYear,
         title: "ЗАБЫТЫЙ ПОЛУСТАНОК «ПОЛЯРНАЯ ЗВЕЗДА»",
         body: "На забытом полустанке «Полярная Звезда» горит большая ель, украшенная цветными гирляндами. В сторожке пахнет горячим пуншем и хвоей. Экипаж просит хотя бы несколько минут праздника.",
@@ -807,7 +808,7 @@ const BASE: [GameEvent; SLOTS] = [
     },
     GameEvent {
         id: "new_year_salute",
-        trigger_m: 3760.0,
+        trigger_m: 15040.0,
         kind: EventKind::NewYear,
         title: "НОВОГОДНИЙ САЛЮТ НАД ПУСТОШЬЮ",
         body: "В чёрном небе над пустошью расцветают разноцветные залпы. Салют такой яркий, что снег и рельсы на миг вспыхивают всеми цветами. Вместе с последними залпами на парашюте опускается контейнер с заводской маркировкой.",
@@ -852,7 +853,7 @@ const BASE: [GameEvent; SLOTS] = [
     },
     GameEvent {
         id: "punch_crate",
-        trigger_m: 4080.0,
+        trigger_m: 16320.0,
         kind: EventKind::NewYear,
         title: "ЯЩИК С ПРАЗДНИЧНЫМ ПУНШЕМ НА РЕЛЬСАХ",
         body: "Прямо на полотне стоит армейский ящик с трафаретом «ПРАЗДНИЧНЫЙ ПУНШ». Судя по маркировке, это новогодний паёк для гарнизона Купола, потерянный при перевозке. Даже на морозе пахнет корицей и клюквой.",
@@ -898,7 +899,7 @@ const BASE: [GameEvent; SLOTS] = [
     },
     GameEvent {
         id: "santa_engineer",
-        trigger_m: 4440.0,
+        trigger_m: 17760.0,
         kind: EventKind::NewYear,
         title: "ВСТРЕЧА С ЛЕДОКОЛОМ ДЕДА-ИНЖЕНЕРА",
         body: "Из метели навстречу выныривает ледокол с алым флагом и гирляндами на рубке. На мостике — седой инженер в тулупе, которого все зовут Дедом-Инженером. Он предлагает помощь: у него есть запчасти, горячий чай и запас угля.",
@@ -945,6 +946,8 @@ const BASE: [GameEvent; SLOTS] = [
 ];
 
 mod variants;
+mod translations;
+pub use translations::english;
 
 pub static EVENTS: &[GameEvent] = &variants::catalogue();
 
@@ -962,7 +965,7 @@ pub fn event_plan(seed: u32) -> Vec<usize> {
     plan
 }
 
-/// Две встречи на километр, с чередованием типов и без дублей одной отметки.
+/// Две встречи на сектор, с чередованием типов и без дублей одной отметки.
 pub fn leg_plan(seed: u32) -> Vec<usize> {
     let mut plan = event_plan(seed);
     let mut rng = WyRand::new_seed(u64::from(seed) ^ 0xC010_09);
@@ -977,14 +980,51 @@ pub fn leg_plan(seed: u32) -> Vec<usize> {
 /// и самого длинного варианта моста. У старых сохранений исходная сетка.
 pub fn marker(run: &Run, i: usize) -> f32 {
     if run.plan.len() == 10 {
+        // Позиции по сетке версии 1.1 (четверть новой дистанции).
         const METERS: [u16; SLOTS] = [
             220, 560, 1360, 2150, 2760, 4740, 855, 1420, 1790, 2470,
             3330, 3320, 3820, 4150, 4480,
         ];
-        METERS[i % SLOTS] as f32
+        4.0 * METERS[i % SLOTS] as f32
     } else {
         EVENTS[i].trigger_m
     }
+}
+
+/// Разрешаем автополучение только для подарков без условий, платы,
+/// потери скорости, новых членов команды или принудительного улучшения.
+fn gift(i: usize) -> Option<usize> {
+    let event = EVENTS.get(i)?;
+    if event.kind == EventKind::Bad {
+        return None;
+    }
+    event.choices.iter().position(|choice| {
+        let fx = choice.effect;
+        choice.need.is_none()
+            && fx.coal >= 0.0 && fx.parts >= 0.0 && fx.heat >= 0.0
+            && fx.hull >= 0.0 && fx.morale >= 0.0 && fx.pressure >= 0.0
+            && fx.speed_add == 0.0 && fx.speed_scale == 0.0
+            && fx.cryo == 0.0 && fx.engineers == 0 && fx.upgrade.is_none()
+    })
+}
+
+/// До трёх коротких встреч без модального окна за этап. Порядок зависит
+/// только от ключа маршрута, поэтому загрузка не меняет выбор автоматики.
+pub fn ambient(run: &Run, i: usize) -> Option<usize> {
+    if run.plan.len() != 10 || !run.plan.contains(&i) {
+        return None;
+    }
+    let choice = gift(i)?;
+    let mut rng = WyRand::new_seed(u64::from(run.leg_seed()) ^ 0xA8E1_2909);
+    let mut order = [0; 10];
+    order.copy_from_slice(&run.plan);
+    for k in (1..order.len()).rev() {
+        let j = rng.generate_range(0..k as u32 + 1);
+        order.swap(k, j as usize);
+    }
+    // Даже при малом числе подарков каждый из них иногда остаётся выбором.
+    order.iter().take(8).filter(|&&index| gift(index).is_some()).take(3)
+        .any(|&index| index == i).then_some(choice)
 }
 
 /// Ответить только за выбранные истории. Пустой план используется в старых
@@ -1084,13 +1124,62 @@ mod tests {
     #[test]
     fn only_planned_variants_fire_once() {
         let mut run = Run::new();
-        run.pos = 4900.0;
+        run.pos = 19600.0;
         run.plan = event_plan(12345);
         for i in run.plan.clone() {
             assert_eq!(poll(&mut run), Some(i));
         }
         assert_eq!(poll(&mut run), None);
         assert_eq!(run.fired_events.len(), 15);
+    }
+
+    #[test]
+    fn ambient_is_optional_safe_and_deterministic() {
+        let mut manual = [false; 45];
+        let mut automatic = 0;
+        for seed in 1..256 {
+            let mut run = Run::new();
+            run.seed = seed;
+            run.plan = leg_plan(seed);
+            let mut count = 0;
+            for &i in &run.plan {
+                let at = marker(&run, i);
+                assert!(at > 800.0 && at < 19000.0);
+                if let Some(j) = ambient(&run, i) {
+                    assert_eq!(Some(j), ambient(&run, i));
+                    let choice = EVENTS[i].choices[j];
+                    assert_ne!(EVENTS[i].kind, EventKind::Bad);
+                    assert!(choice.need.is_none());
+                    assert!(choice.effect.tags().iter().all(|t| t.sign >= 0));
+                    assert_eq!(choice.effect.speed_add, 0.0);
+                    assert_eq!(choice.effect.speed_scale, 0.0);
+                    count += 1;
+                } else {
+                    manual[i] = true;
+                }
+            }
+            assert!(count <= 3);
+            automatic += count;
+        }
+        assert!(automatic > 0);
+        assert!(manual.into_iter().all(|m| m));
+    }
+
+    #[test]
+    fn all_story_strings_have_an_english_translation() {
+        let check = |s: &str| {
+            let en = english(s).unwrap_or_else(|| panic!("Missing translation for {s}"));
+            assert!(!en.is_empty() && !en.chars().any(|c| ('\u{0400}'..='\u{04ff}').contains(&c)));
+        };
+        for event in EVENTS {
+            check(event.title);
+            check(event.body);
+            for choice in event.choices {
+                check(choice.label);
+                check(choice.hint);
+                check(choice.result);
+            }
+        }
     }
 
     #[test]
@@ -1102,8 +1191,8 @@ mod tests {
                 "дубликат id {}",
                 ev.id
             );
-            // До финальной зоны торможения (4910 м) и после старта.
-            assert!(ev.trigger_m > 50.0 && ev.trigger_m < 4800.0, "{}", ev.id);
+            // До финальной зоны торможения и после старта.
+            assert!(ev.trigger_m > 200.0 && ev.trigger_m < 19200.0, "{}", ev.id);
             assert!(!ev.title.is_empty() && !ev.body.is_empty());
             assert!(
                 (2..=3).contains(&ev.choices.len()),
@@ -1150,16 +1239,16 @@ mod tests {
     #[test]
     fn poll_picks_nearest_unfired_event() {
         let mut run = Run::new();
-        run.pos = 3800.0;
+        run.pos = 15200.0;
         let first = poll(&mut run).expect("event");
         assert_eq!(EVENTS[first].id, "cryo_storm");
-        // Помечаем все события до 3760 сработавшими — следующим должен прийти салют.
+        // Помечаем все события до 15040 сработавшими — следующим должен прийти салют.
         run.fired_events = EVENTS
             .iter()
-            .filter(|e| e.trigger_m < 3760.0)
+            .filter(|e| e.trigger_m < 15040.0)
             .map(|e| e.id)
             .collect();
-        run.pos = 3760.0;
+        run.pos = 15040.0;
         let next = poll(&mut run).expect("salute event");
         assert_eq!(EVENTS[next].id, "new_year_salute");
         // Повторно то же событие не срабатывает.

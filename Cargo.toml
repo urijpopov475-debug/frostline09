@@ -1,6 +1,6 @@
 [package]
 name = "frostline09"
-version = "0.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "FROSTLINE 09: LAST EXPRESS — a 2.5D dieselpunk survival train game for desktop, WebAssembly and Android"
 license = "MIT"

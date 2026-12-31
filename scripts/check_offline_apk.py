@@ -33,7 +33,7 @@ def check_assets(apk, screenshot):
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=shutil.which("chromium"),
                                      args=["--enable-unsafe-swiftshader"])
-        context = browser.new_context(offline=True, is_mobile=True, has_touch=True,
+        context = browser.new_context(offline=True, is_mobile=True, has_touch=True, locale="ru-RU",
                                       viewport={"width": 360, "height": 800}, device_scale_factor=2)
         context.route("**/*", intercept)
         # Count texture bindings across the actual game startup, since a successful Wasm download alone isn't a frame.
@@ -54,6 +54,8 @@ def check_assets(apk, screenshot):
         page.goto(ORIGIN + "/index.html")
         page.wait_for_selector("#boot", state="detached")
         page.wait_for_function("window.painted > 10")
+        if page.locator("html").get_attribute("lang") != "ru":
+            errors.append("Fresh ru-RU profile did not select Russian")
         if page.is_visible("#fatal") or "/frostline09.wasm" not in loaded:
             errors.append("Game failed to start")
         if screenshot:

@@ -2,12 +2,9 @@
 //!
 //! Вся сцена собирается из треугольников (`Painter` -> `draw_mesh`) в
 //! логическом кадре 540x960 и рендерится в `RenderTarget`:
-//!   ECO   — 324x576 (0.6x), `FilterMode::Nearest`, без шейдеров;
-//!   MED   — 540x960, шейдер с прожектором, тёплым светом и лёгким bloom;
-//!   ULTRA — 540x960, полный постпроцесс (рефлексы, марево, метель, искры).
-//!
-//! После сцены `present` выводит RenderTarget в окно с letterbox 9:16 и
-//! оставляет активной камеру логических координат для UI-слоя.
+//!   ECO — 60% разрешения, MED и ULTRA — освещение и эффекты.
+//! Альбомная ориентация расширяет обзор пути и сохраняет масштаб объектов.
+//! После показа сцены остаётся активной камера логических координат UI.
 
 use macroquad::miniquad::{UniformDesc, UniformType};
 use macroquad::prelude::*;
@@ -76,7 +73,7 @@ pub const HORIZON: f32 = 392.0;
 /// Экранная Y-координата рельса под поездом.
 pub const RAIL_Y: f32 = 584.0;
 /// Вертикальное преувеличение профиля пути, px на метр.
-const TRACK_ELEV: f32 = 13.0;
+const TRACK_ELEV: f32 = 10.0;
 /// Позиция центра состава (середина между вагонами).
 const TRAIN_MID_X: f32 = TRAIN_X - (CAR_COUNT as f32 * CAR_W + (CAR_COUNT as f32 - 1.0) * CAR_GAP) * 0.5;
 
@@ -163,6 +160,7 @@ impl Xf {
 const MAX_VERTS: usize = 2_400;
 
 pub struct Painter {
+    bounds: Rect,
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u16>,
 }
@@ -170,6 +168,7 @@ pub struct Painter {
 impl Painter {
     pub fn new() -> Self {
         Painter {
+            bounds: Rect::new(0., 0., LOGICAL_W, LOGICAL_H),
             vertices: Vec::with_capacity(4096),
             indices: Vec::with_capacity(5000),
         }
@@ -465,12 +464,13 @@ attribute vec2 texcoord;
 attribute vec4 color0;
 uniform mat4 Model;
 uniform mat4 Projection;
+uniform vec4 u_view;
 varying vec2 v_uv;
 varying vec2 v_screen;
 void main() {
     gl_Position = Projection * Model * vec4(position, 1.0);
     v_uv = texcoord;
-    v_screen = position.xy;
+    v_screen = u_view.xy + position.xy * u_view.zw;
 }
 "#;
 
@@ -479,6 +479,7 @@ precision mediump float;
 varying vec2 v_uv;
 varying vec2 v_screen;
 uniform sampler2D Texture;
+uniform vec2 u_pixel;
 uniform float u_time;
 uniform vec4 u_beam;
 uniform vec4 u_train;
@@ -507,7 +508,7 @@ float vnoise(vec2 p) {
 void main() {
     vec2 uv = v_uv;
     vec2 sp = v_screen;
-    vec2 px = vec2(1.0 / 540.0, 1.0 / 960.0);
+    vec2 px = u_pixel;
     float in_scene = smoothstep(24.0, 95.0, sp.y) * (1.0 - smoothstep(720.0, 850.0, sp.y));
 
     vec3 base = texture2D(Texture, uv).rgb;
@@ -528,7 +529,7 @@ void main() {
     float ahead = d.x;
     if (ahead > 0.0 && u_beam.z > 0.01) {
         float spread = 8.0 + ahead * 0.44;
-        float axis = -ahead * 0.045;
+        float axis = ahead * (u_train.z - 0.025);
         float band = 1.0 - smoothstep(0.0, spread, abs(d.y - axis));
         float fall = (1.0 - smoothstep(u_beam.w * 0.15, u_beam.w, ahead)) * smoothstep(0.0, 20.0, ahead);
         float dust = 0.84 + 0.16 * sin(d.y * 0.23 + u_time * 0.8 + ahead * 0.02);
@@ -576,7 +577,7 @@ void main() {
     }
 
     // Виньетка и лёгкое зерно.
-    vec2 vg = (sp / vec2(540.0, 960.0) - 0.5) * vec2(1.05, 0.9);
+    vec2 vg = (uv - 0.5) * vec2(1.05, 0.9);
     float vig = 1.0 - 0.34 * smoothstep(0.28, 0.82, length(vg));
     col *= mix(1.0, vig, in_scene);
     float grain = (hash21(mod(floor(sp) + vec2(fract(u_time) * 13.0), vec2(97.0))) - 0.5) * 0.014;
@@ -591,6 +592,7 @@ precision mediump float;
 varying vec2 v_uv;
 varying vec2 v_screen;
 uniform sampler2D Texture;
+uniform vec2 u_pixel;
 uniform float u_time;
 uniform vec4 u_beam;
 uniform vec4 u_train;
@@ -619,7 +621,7 @@ float vnoise(vec2 p) {
 void main() {
     vec2 uv = v_uv;
     vec2 sp = v_screen;
-    vec2 px = vec2(1.0 / 540.0, 1.0 / 960.0);
+    vec2 px = u_pixel;
     float in_scene = smoothstep(24.0, 95.0, sp.y) * (1.0 - smoothstep(720.0, 850.0, sp.y));
 
     // Тепловое марево у котла реакторного вагона (искажение uv).
@@ -654,9 +656,7 @@ void main() {
 
     // Холодные рефлексы северного сияния на снегу (нижняя часть сцены).
     float aur = u_glow.y * smoothstep(430.0, 700.0, sp.y) * in_scene;
-    float streak = 0.5 + 0.5 * sin(sp.x * 0.035 + sin(sp.x * 0.011) * 3.0 + u_time * 0.35);
-    float frost_reflex = aur * (0.18 + 0.22 * streak) * (0.55 + 0.45 * vnoise(vec2(sp.x * 0.04, sp.y * 0.09 + u_time * 0.12)));
-    col += vec3(0.20, 0.62, 0.66) * frost_reflex * 0.32;
+    col += vec3(0.20, 0.62, 0.66) * aur * 0.055;
 
     // Событие «Северное сияние»: изумрудно-бирюзовые полотна поверх неба и блики на снегу.
     if (u_fx.y > 0.01) {
@@ -682,7 +682,7 @@ void main() {
     float ahead = d.x;
     if (ahead > 0.0 && u_beam.z > 0.01) {
         float spread = 9.0 + ahead * 0.46;
-        float axis = -ahead * 0.05;
+        float axis = ahead * (u_train.z - 0.025);
         float band = 1.0 - smoothstep(0.0, spread, abs(d.y - axis));
         float band2 = 1.0 - smoothstep(0.0, spread * 0.55, abs(d.y - axis));
         float fall = (1.0 - smoothstep(u_beam.w * 0.12, u_beam.w, ahead)) * smoothstep(0.0, 18.0, ahead);
@@ -734,7 +734,7 @@ void main() {
     }
 
     // Виньетка, зерно, хроматическая кромка по краям.
-    vec2 vg = (sp / vec2(540.0, 960.0) - 0.5) * vec2(1.05, 0.9);
+    vec2 vg = (uv - 0.5) * vec2(1.05, 0.9);
     float vig = 1.0 - 0.38 * smoothstep(0.26, 0.84, length(vg));
     col *= mix(1.0, vig, in_scene);
     float edge = smoothstep(0.35, 0.72, length(vg));
@@ -758,13 +758,19 @@ pub struct Viewport {
     scale: f32,
     origin: Vec2,
     pub extra: f32,
+    pub wide: f32,
 }
 
 impl Viewport {
     pub fn new(width: f32, height: f32) -> Self {
+        if width > height && height > 0.0 {
+            let scale = height / LOGICAL_W;
+            return Self { scale, origin: Vec2::ZERO, extra: 0., wide: width / scale };
+        }
         let scale = (width / LOGICAL_W).min(height / LOGICAL_H).max(0.0001);
         Self {
             scale,
+            wide: 0.,
             origin: (vec2(width, height) - vec2(LOGICAL_W, LOGICAL_H) * scale) * 0.5,
             extra: ((height / scale - LOGICAL_H) * 0.5).clamp(0.0, 160.0),
         }
@@ -772,9 +778,41 @@ impl Viewport {
 
     pub fn point(self, pixel: Vec2) -> Option<Vec2> {
         let p = (pixel - self.origin) / self.scale;
-        ((0.0..=LOGICAL_W).contains(&p.x)
-            && (-self.extra..=LOGICAL_H + self.extra).contains(&p.y)).then_some(p)
+        let size = self.size();
+        ((0.0..=size.x).contains(&p.x)
+            && (-self.extra..=size.y + self.extra).contains(&p.y)).then_some(p)
     }
+
+    // На планшете оставляем органы управления по центру, а пейзаж
+    // и полотно продолжаем до краёв экрана без растяжения.
+    fn side(self) -> f32 { (self.origin.x / self.scale).max(0.0) }
+
+    fn texture_size(self) -> Vec2 { self.size() + vec2(self.side()*2.0, 0.0) }
+
+    fn size(self) -> Vec2 {
+        if self.wide > 0.0 { vec2(self.wide, LOGICAL_W) } else { vec2(LOGICAL_W, LOGICAL_H) }
+    }
+
+    // Упреждение зависит только от скорости, поэтому остановка или пауза не
+    // дёргает камеру. Масштаб одинаков по обеим осям даже на экранах 21:9.
+    fn scene(self, sv: &SceneVals) -> Rect {
+        let lead = if sv.demo { 0. } else { smoothstep(0., 110., sv.speed) };
+        if self.wide == 0. {
+            return Rect::new(58. * lead - self.side(), 0., self.texture_size().x, LOGICAL_H);
+        }
+        let zoom = if sv.demo { 0.90 } else { 0.80 - 0.13 * lead };
+        let zoom = zoom.min(self.wide * (if sv.demo {0.41} else {0.48}) / crate::state::TRAIN_PX);
+        let anchor = if sv.demo { 0.25 } else { 0.34 - 0.055 * lead };
+        let size = self.size() / zoom;
+        Rect::new(TRAIN_MID_X - anchor * size.x, RAIL_Y - 328. / zoom, size.x, size.y)
+    }
+}
+
+pub fn loco_tap(game: &Game, view: Viewport) -> Rect {
+    let frame = view.scene(&game.scene_vals());
+    let scale = view.texture_size().x / frame.w;
+    Rect::new((TRAIN_X - CAR_W - 9. - frame.x) * scale - view.side(),
+        (RAIL_Y - 100. - frame.y) * scale, (CAR_W + 22.) * scale, 116. * scale)
 }
 
 pub struct Renderer {
@@ -819,14 +857,6 @@ impl Renderer {
             return;
         }
         self.gfx = gfx;
-        let (w, h) = rt_size(gfx);
-        if w != self.rt_w || h != self.rt_h {
-            let rt = render_target(w, h);
-            rt.texture.set_filter(FilterMode::Nearest);
-            self.rt = rt;
-            self.rt_w = w;
-            self.rt_h = h;
-        }
         self.mat_med = None;
         self.mat_ultra = None;
         match gfx {
@@ -847,7 +877,16 @@ impl Renderer {
     pub fn draw_scene(&mut self, game: &Game) {
         if !Self::scene_visible(game) { return; }
         let sv = game.scene_vals();
-        let mut cam = Camera2D::from_display_rect(Rect::new(0.0, 0.0, LOGICAL_W, LOGICAL_H));
+        let frame = Viewport::new(screen_width(), screen_height()).scene(&sv);
+        let (w, h) = rt_size(self.gfx);
+        if (w, h) != (self.rt_w, self.rt_h) {
+            self.rt = render_target(w, h);
+            self.rt.texture.set_filter(FilterMode::Nearest);
+            self.rt_w = w;
+            self.rt_h = h;
+        }
+        self.painter.bounds = Rect::new(frame.x - 20., frame.y - 20., frame.w + 40., frame.h + 40.);
+        let mut cam = Camera2D::from_display_rect(frame);
         cam.render_target = Some(self.rt.clone());
         // Тряска камеры: в ULTRA — полная, в MED — половина, в ECO — нет.
         let shake_mul = match self.gfx {
@@ -856,9 +895,9 @@ impl Renderer {
             GfxMode::Ultra => 1.0,
         };
         let sh = game.shake * shake_mul;
-        cam.target = vec2(
-            270.0 + (game.time * 53.0).sin() * sh * 0.7,
-            480.0 + (game.time * 67.0).cos() * sh * 0.55,
+        cam.target += vec2(
+            (game.time * 53.0).sin() * sh * 0.7,
+            (game.time * 67.0).cos() * sh * 0.55,
         );
         set_camera(&cam);
 
@@ -877,7 +916,7 @@ impl Renderer {
         clear_background(C_BG);
 
         let cam = Camera2D {
-            target: vec2(LOGICAL_W, LOGICAL_H) * 0.5,
+            target: view.size() * 0.5,
             zoom: vec2(2.0 * view.scale / sw, 2.0 * view.scale / sh),
             ..Default::default()
         };
@@ -894,6 +933,10 @@ impl Renderer {
             let beam = scene_beam_params(&sv, &game.track, game.shake);
             let train = scene_train_params(&sv, &game.track);
             let glow = scene_glow_params(game, &sv);
+            let frame = view.scene(&sv);
+            let size = view.texture_size();
+            mat.set_uniform("u_view", vec4(frame.x, frame.y, frame.w / size.x, frame.h / size.y));
+            mat.set_uniform("u_pixel", vec2(1. / self.rt_w as f32, 1. / self.rt_h as f32));
             mat.set_uniform("u_time", game.time);
             mat.set_uniform("u_beam", beam);
             mat.set_uniform("u_train", train);
@@ -909,29 +952,30 @@ impl Renderer {
         };
 
         let params = DrawTextureParams {
-            dest_size: Some(vec2(LOGICAL_W, LOGICAL_H)),
+            dest_size: Some(view.texture_size()),
             flip_y: true,
             ..Default::default()
         };
-        draw_texture_ex(&self.rt.texture, 0.0, 0.0, WHITE, params);
+        draw_texture_ex(&self.rt.texture, -view.side(), 0.0, WHITE, params);
         if drawn_shader {
             gl_use_default_material();
         }
 
-        // Камера остаётся активной: UI рисуется поверх в координатах 540x960.
+        // Камера остаётся активной: UI рисуется поверх в логических координатах.
     }
 }
 
 fn rt_size(gfx: GfxMode) -> (u32, u32) {
-    match gfx {
-        GfxMode::Eco => (324, 576),
-        GfxMode::Med | GfxMode::Ultra => (540, 960),
-    }
+    let size = Viewport::new(screen_width(), screen_height()).texture_size();
+    let k = if gfx == GfxMode::Eco { 0.6 } else { 1.0 };
+    ((size.x * k).round().clamp(1., 2048.) as u32, (size.y * k).round() as u32)
 }
 
 fn make_post_material(ultra: bool) -> Option<Material> {
     let params = MaterialParams {
         uniforms: vec![
+            UniformDesc::new("u_view", UniformType::Float4),
+            UniformDesc::new("u_pixel", UniformType::Float2),
             UniformDesc::new("u_time", UniformType::Float1),
             UniformDesc::new("u_beam", UniformType::Float4),
             UniformDesc::new("u_train", UniformType::Float4),
@@ -966,13 +1010,10 @@ fn make_post_material(ultra: bool) -> Option<Material> {
 
 /// Экранная Y-координата полотна в точке s с учётом высоты относительно pos.
 fn rail_y(track: &Track, s: f32, pos: f32) -> f32 {
-    let dh = (track.height(s) - track.height(pos)).clamp(-6.0, 6.0);
-    RAIL_Y - dh * TRACK_ELEV
-}
-
-/// Визуальный наклон полотна (dy/dx) в точке s.
-fn rail_slope(track: &Track, s: f32) -> f32 {
-    track.grade(s) * (TRACK_ELEV / PX_PER_M)
+    let dh = track.height(s) - track.height(pos);
+    // Мягкая компрессия только дальних перепадов. Нет горизонтальных
+    // срезов склонов, высоты колёс, шпал и опор вычисляются одинаково.
+    RAIL_Y - dh * TRACK_ELEV / (1. + (dh * 0.083).powi(2)).sqrt()
 }
 
 /// Экранная X-координата точки маршрута s (нос локомотива — TRAIN_X).
@@ -982,7 +1023,7 @@ fn world_x(s: f32, pos: f32) -> f32 {
 
 /// Позиция фар/прожектора локомотива и параметры луча.
 fn scene_beam_params(sv: &SceneVals, track: &Track, _shake: f32) -> Vec4 {
-    let lamp = car_frame(track, sv.pos, 0).map(CAR_W * 0.5 - 4.0, -51.0);
+    let lamp = sprung_body(car_frame(track, sv.pos, 0), sv, 0).map(CAR_W * 0.5 - 2.0, -51.0);
     let intensity = clamp01(0.55 + 0.45 * sv.throttle.max(if sv.demo { 0.6 } else { 0.0 }) - 0.25 * sv.brake);
     // В шейдере расстояние от фары измеряется в логических пикселях.
     let len = (0.62 + 0.18 * (sv.speed / 80.0).clamp(0.0, 1.0))
@@ -991,19 +1032,20 @@ fn scene_beam_params(sv: &SceneVals, track: &Track, _shake: f32) -> Vec4 {
 }
 
 fn scene_train_params(sv: &SceneVals, track: &Track) -> Vec4 {
+    let loco = sprung_body(car_frame(track, sv.pos, 0), sv, 0);
     let mid_s = sv.pos - (TRAIN_X - TRAIN_MID_X) / PX_PER_M;
     let y = rail_y(track, mid_s, sv.pos) - 34.0;
     vec4(
         TRAIN_MID_X / LOGICAL_W,
         y / LOGICAL_H,
-        (CAR_COUNT as f32 * (CAR_W + CAR_GAP)) / LOGICAL_W,
+        loco.s / loco.c,
         70.0 / LOGICAL_H,
     )
 }
 
 fn scene_glow_params(game: &Game, sv: &SceneVals) -> Vec4 {
     let window_glow = (0.55 + 0.45 * (sv.heat / 100.0) + 0.10 * sv.punch01).clamp(0.0, 1.0);
-    let p = ((sv.pos - 3500.0) / 1400.0).clamp(0.0, 1.0);
+    let p = ((sv.pos - crate::state::TRACK_END + 4200.) / 4000.).clamp(0.0, 1.0);
     // Во время события «Северное сияние» небесные рефлексы на снегу ярче.
     let aurora = 0.35 + 0.65 * p + 0.55 * sv.aurora01;
     let heat01 = (sv.heat / 100.0).clamp(0.0, 1.0).max((sv.pressure / 100.0) * 0.7);
@@ -1059,33 +1101,32 @@ fn draw_scene_inner(p: &mut Painter, game: &Game, sv: &SceneVals, gfx: GfxMode) 
     let light = Daylight::at(pos, sv);
     draw_sky(p, t, pos, gfx, sv, light);
     draw_dome(p, t, pos, gfx);
-    draw_mountains(p, light, pos);
-    draw_ground(p, t, pos, gfx, light);
-    draw_poles_and_wires(p, track, pos);
-    draw_scenery(p, track, game, sv, gfx);
+    draw_mountains(p, light, pos, game.run.seed);
+    draw_ground(p, t, pos, gfx, light, game.run.seed);
+    draw_scenery(p, track, game, sv, gfx, light);
+    draw_poles_and_wires(p, track, pos, game);
     // Дальняя насыпь растворяется в тумане раньше путевых сигналов.
     let veil = sv.front.fog * 0.64 + sv.front.snow * 0.12;
     if veil > 0.02 {
         let mist = light.tint(0x58717E, 0xD8E6E5);
-        p.rect_grad_v(0.0, 110.0, LOGICAL_W, 306.0, with_a(mist, 0.0), with_a(mist, veil));
-        p.rect_grad_v(0.0, 416.0, LOGICAL_W, 192.0, with_a(mist, veil), with_a(mist, 0.0));
+        p.rect_grad_v(p.bounds.x, 110.0, p.bounds.w, 306.0, with_a(mist, 0.0), with_a(mist, veil));
+        p.rect_grad_v(p.bounds.x, 416.0, p.bounds.w, 192.0, with_a(mist, veil), with_a(mist, 0.0));
     }
     draw_stations(p, track, pos, t, gfx);
     if !demo {
         // Праздничные объекты у путей: ель «Полярной Звезды», ящик с пуншем.
         draw_event_props(p, track, game, sv, gfx, t);
     }
+    draw_embankment(p, track, pos, game, light, gfx);
     draw_bridges(p, track, pos, game, gfx, t);
-    draw_track(p, track, pos, sv, gfx);
+    draw_track(p, track, pos, sv, gfx, game);
     draw_ice_drifts(p, track, pos, game, gfx, t);
-    draw_foreground_back(p, light, pos, t, gfx);
     if !demo {
         // Цветные пятна света от новогоднего салюта на снегу и полотне.
         draw_event_light(p, sv, t, gfx);
     }
     draw_train(p, track, game, sv, gfx, t, demo);
     draw_snow(p, game, sv, pos, t, gfx);
-    draw_foreground_front(p, light, pos, t, gfx);
 }
 
 // ---------------------------------------------------------------------------
@@ -1098,20 +1139,22 @@ fn draw_sky(p: &mut Painter, t: f32, pos: f32, gfx: GfxMode, sv: &SceneVals, lig
     let zenith = light.tint(0x04060A, 0x234357);
     let middle = mixc(light.tint(0x102231, 0x90B5BD), rgb(0xDF956F), light.dusk * 0.82);
     let horizon = mixc(light.tint(0x294857, 0xD3E2E3), rgb(0xFFD090), light.dusk);
-    p.rect_grad_v(0.0, 0.0, LOGICAL_W, SCENE_Y, zenith, light.tint(0x04060A, 0x436C84));
-    p.rect_grad_v(0.0, SCENE_Y, LOGICAL_W, 150.0, light.tint(0x04060A, 0x436C84), middle);
-    p.rect_grad_v(0.0, SCENE_Y + 150.0, LOGICAL_W, HORIZON - SCENE_Y - 150.0 + 16.0, middle, horizon);
+    p.rect_grad_v(p.bounds.x, -70., p.bounds.w, SCENE_Y + 70., zenith, light.tint(0x04060A, 0x436C84));
+    p.rect_grad_v(p.bounds.x, SCENE_Y, p.bounds.w, 150.0, light.tint(0x04060A, 0x436C84), middle);
+    p.rect_grad_v(p.bounds.x, SCENE_Y + 150.0, p.bounds.w, HORIZON - SCENE_Y - 150.0 + 16.0, middle, horizon);
 
     if light.day > 0.001 {
-        let sun = light.sun;
+        let sun = light.sun + vec2(0., if p.bounds.w > 600. { 50. } else { 0. });
         let visibility = (1.0 - sv.front.fog) * (1.0 - 0.8 * sv.cryo01) * (light.day * 2.8).min(1.0);
         let gold = rgb(0xFFDEA0);
         p.circle_grad(sun.x, sun.y, 170.0, 110.0, with_a(gold, 0.55 * visibility), with_a(gold, 0.0), 24);
         p.circle_grad(sun.x, sun.y, 48.0, 48.0, with_a(gold, 0.84 * visibility), with_a(gold, 0.0), 20);
         p.circle(sun.x, sun.y, 17.0, 17.0, rgba(0xFFF6D4, visibility), 24);
         // Слои тонкой облачности проходят перед солнечным диском.
-        for i in 0..9 {
-            let x = wrap(hash2(i, 511) * 940.0 - pos * 0.065 - t * 2.2, 940.0) - 200.0;
+        let off = pos * 0.065 + t * 2.2;
+        for cell in cells(p, off, 105., 205.) {
+            let i = cell as u32;
+            let x = cell as f32 * 105. + hash2(i, 511) * 94. - off;
             let y = 170.0 + hash2(i, 512) * 150.0;
             let w = 45.0 + 145.0 * hash2(i, 513);
             let cloud = light.tint(0x374458, 0xD8E6EC);
@@ -1125,10 +1168,12 @@ fn draw_sky(p: &mut Painter, t: f32, pos: f32, gfx: GfxMode, sv: &SceneVals, lig
         GfxMode::Med => 56,
         GfxMode::Ultra => 76,
     };
-    for i in 0..if light.day > 0.85 { 0 } else { stars } {
+    let step = LOGICAL_W / stars as f32;
+    for i in cells(p, 0., step, 5.) {
+        if light.day > 0.98 { break; }
         let hx = hash2(i as u32, 11);
         let hy = hash2(i as u32, 23);
-        let x = hx * LOGICAL_W;
+        let x = (i as f32 + hx) * step;
         let y = 36.0 + hy * 325.0;
         let tw = 0.55 + 0.45 * (t * (0.6 + hash2(i as u32, 31)) + hx * 9.0).sin();
         let fade = 1.0 - ((y - SCENE_Y) / 210.0).clamp(0.0, 1.0) * 0.65;
@@ -1149,8 +1194,8 @@ fn draw_sky(p: &mut Painter, t: f32, pos: f32, gfx: GfxMode, sv: &SceneVals, lig
     }
 
     // Холодный лунный свет за полотнами сияния.
-    let mx = 416.0 - pos * 0.014;
-    let my = 252.0;
+    let mx = 416.0 - pos * 0.004;
+    let my = if p.bounds.w > 600. { 312. } else { 252. };
     let moon = (1.0 - 0.85 * sv.cryo01) * clamp01(1.0 - 3.0 * light.day);
     p.circle_grad(mx, my, 91.0, 91.0, rgba(0xA5DFEE, 0.23 * moon), rgba(0xA5DFEE, 0.0), 36);
     p.circle_grad(mx, my, 38.0, 38.0, rgba(0xC4E8F1, 0.34 * moon), rgba(0xC4E8F1, 0.0), 32);
@@ -1176,7 +1221,7 @@ fn draw_sky(p: &mut Painter, t: f32, pos: f32, gfx: GfxMode, sv: &SceneVals, lig
         } else {
             0
         };
-    let dome_progress = ((pos - 3400.0) / 1500.0).clamp(0.0, 1.0);
+    let dome_progress = ((pos - crate::state::TRACK_END + 4200.) / 4000.).clamp(0.0, 1.0);
     let strength = (1.05 + 0.35 * dome_progress) * (1.0 - light.day).powi(3) + aur * 0.95;
     let boost = 1.0 + 0.60 * aur;
     // Палитра: обычная (teal/frost) или праздничная аврора (emerald/turquoise).
@@ -1193,12 +1238,12 @@ fn draw_sky(p: &mut Painter, t: f32, pos: f32, gfx: GfxMode, sv: &SceneVals, lig
     let tint = |c: (f32, f32, f32), a: f32| -> Color { Color::new(c.0, c.1, c.2, a.clamp(0.0, 1.0)) };
     for r in 0..if strength < 0.015 { 0 } else { ribbons } {
         let rf = r as f32;
-        let base_y = 238.0 + rf * 17.0 + dome_progress * 14.0 - aur * 8.0;
+        let base_y = (if p.bounds.w > 600. { 304. } else { 238. }) + rf * 17.0 + dome_progress * 14.0 - aur * 8.0;
         let phase = rf * 1.93 + t * (0.07 + 0.05 * aur);
         let alpha_scale = strength * (1.0 - rf * 0.11).max(0.35);
         let step = 18.0;
-        let mut x = -24.0;
-        while x < LOGICAL_W + 24.0 {
+        let mut x = (p.bounds.x / 20.).floor() * 20.;
+        while x < p.bounds.right() {
             let x2 = x + step + 2.0;
             let curve = |xx: f32| -> f32 {
                 base_y
@@ -1310,8 +1355,8 @@ fn draw_fireworks(p: &mut Painter, t: f32, fx: f32, gfx: GfxMode) {
             continue;
         }
         let q = (cycle / life).clamp(0.0, 1.0);
-        let cx = 70.0 + hash2(ub, 603) * 400.0;
-        let cy = 202.0 + hash2(ub, 604) * 96.0;
+        let cx = p.bounds.x + 81. + hash2(ub, 603) * (p.bounds.w - 162.);
+        let cy = if p.bounds.w > 600. { 281. } else { 202. } + hash2(ub, 604) * 79.;
         let rmax = 36.0 + hash2(ub, 605) * 36.0;
         let ease = 1.0 - (1.0 - q) * (1.0 - q);
         let r = 4.0 + rmax * ease;
@@ -1546,11 +1591,11 @@ fn draw_event_props(
     // «Полярная Звезда»: большая украшенная ель у путей.
     let polar_fx = crate::events::fx_proximity(&game.run, "polar_star", 80.0, 250.0);
     if polar_fx > 0.01 {
-        if let Some(ev) = crate::events::EVENTS.iter().find(|e| e.id == "polar_star") {
-            let s = ev.trigger_m + 38.0;
+        if let Some(i) = crate::events::EVENTS.iter().position(|e| e.id == "polar_star") {
+            let s = crate::events::marker(&game.run, i) + 38.;
             let x = world_x(s, pos);
-            if x > -90.0 && x < 640.0 {
-                let by = 556.0 + (rail_y(track, s, pos) - RAIL_Y) * 0.4;
+            if x > p.bounds.x - 90. && x < p.bounds.right() + 90. {
+                let by = rail_y(track, s, pos) - 9.;
                 draw_festive_fir(p, x, by, 136.0, 0.95, 0.9, 0.37, t, rich, polar_fx);
             }
         }
@@ -1562,7 +1607,7 @@ fn draw_event_props(
         if let Some(i) = crate::events::EVENTS.iter().position(|e| e.id == "punch_crate") {
             let s = crate::events::marker(&game.run, i) + 26.0;
             let x = world_x(s, pos);
-            if x > -40.0 && x < 590.0 {
+            if x > p.bounds.x - 40. && x < p.bounds.right() + 40. {
                 let y = rail_y(track, s, pos) - 3.0;
                 draw_punch_crate(p, x, y, t, rich, crate_fx);
             }
@@ -1604,13 +1649,13 @@ fn draw_event_light(p: &mut Painter, sv: &SceneVals, t: f32, gfx: GfxMode) {
 // ---------------------------------------------------------------------------
 
 fn draw_dome(p: &mut Painter, t: f32, pos: f32, gfx: GfxMode) {
-    let prog = ((pos - 3500.0) / 1400.0).clamp(0.0, 1.0);
+    let prog = ((pos - crate::state::TRACK_END + 4200.) / 4000.).clamp(0.0, 1.0);
     if prog <= 0.001 {
         return;
     }
     let eased = prog * prog * (3.0 - 2.0 * prog);
     let r = 70.0 + 130.0 * eased;
-    let cx = 410.0 + 100.0 * eased;
+    let cx = 428. + p.bounds.w * 0.70 * (1. - eased);
     let base_y = HORIZON + 14.0;
     let cy = base_y - r * 0.06;
     let seg = if gfx == GfxMode::Eco { 18 } else { 30 };
@@ -1727,161 +1772,166 @@ fn draw_dome(p: &mut Painter, t: f32, pos: f32, gfx: GfxMode) {
 // Горы, горизонт, снежное поле
 // ---------------------------------------------------------------------------
 
-fn ridge_y(x: f32, base: f32, amp: f32, freq: f32, off: f32, phase: f32) -> f32 {
-    let n = 0.46
-        + 0.24 * (x * freq + off + phase).sin()
-        + 0.17 * (x * freq * 2.17 + off * 1.43 + phase * 1.7 + 1.3).sin()
-        + 0.10 * (x * freq * 4.31 + off * 0.71 + phase * 0.6 + 2.1).sin()
-        + 0.05 * (x * freq * 8.3 + off * 1.9 + phase).sin();
-    base - amp * n.clamp(0.06, 1.05)
+// На каждой глубине координаты привязаны к целым ячейкам мира.
+// Запас равен размеру объекта: декорации входят в кадр уже собранными.
+fn cells(p: &Painter, offset: f32, step: f32, margin: f32) -> std::ops::Range<i32> {
+    let first = ((p.bounds.x + offset - margin) / step).floor() as i32;
+    let last = ((p.bounds.right() + offset + margin) / step).ceil() as i32;
+    first..last
 }
 
-fn draw_mountains(p: &mut Painter, light: Daylight, pos: f32) {
-    // Дальний хребет.
-    let base = HORIZON + 8.0;
-    let amp = 132.0;
-    let off = pos * 0.0012;
-    let mut pts = [Vec2::ZERO; 52];
-    let mut x = -36.0;
-    for pt in &mut pts {
-        *pt = vec2(x, ridge_y(x, base, amp, 0.0125, off, 1.1));
-        x += 12.0;
-    }
-    // Вогнутый контур нельзя заполнять веером от первой точки:
-    // диагонали перекрывают небо в лощинах. Строим склоны по сегментам.
-    let shade = light.tint(0x132533, 0x456379);
-    let lit = mixc(light.tint(0x284351, 0x91AEBB), rgb(0xAC806A), 0.48 * light.dusk);
-    let mist = light.tint(0x0D1822, 0x6B8797);
-    let snow_light = mixc(rgb(0xC1DEEF), rgb(0xFFD8A4), light.dusk);
-    for edge in pts.windows(2) {
-        let (a, b) = (edge[0], edge[1]);
-        let foot = base + 26.0;
-        let slope = ((b.y - a.y) / (b.x - a.x)).clamp(-1.0, 1.0);
-        let rock = mixc(shade, lit, 0.5 - 0.45 * slope);
-        p.quad4(a, b, vec2(b.x, foot), vec2(a.x, foot),
-            [rock, rock, mist, mist]);
-        let snow = |v: Vec2| {
-            let depth = (base - v.y - 53.0).max(0.0);
-            vec2(v.x, v.y + depth * (0.19 + 0.09 * (v.x * 0.14 + off).sin()))
+fn relief(i: i32, period: i32, seed: u32) -> f32 {
+    let j = i.div_euclid(period);
+    let k = i.rem_euclid(period) as f32 / period as f32;
+    hash2(j as u32, seed) * (1. - k) + hash2((j + 1) as u32, seed) * k
+}
+
+fn draw_mountains(p: &mut Painter, light: Daylight, pos: f32, seed: u32) {
+    for (band, speed, step, peak, base) in [
+        (0, 0.055, 26., 155., HORIZON - 12.),
+        (1, 0.135, 18., 112., HORIZON + 14.),
+    ] {
+        let off = pos * PX_PER_M * speed;
+        let salt = seed ^ (band + 86);
+        let shade = if band == 0 { light.tint(0x243846, 0x62839A) }
+                    else { light.tint(0x12232F, 0x395467) };
+        let sun = mixc(light.tint(0x324C5B, 0x94AEBB), rgb(0xD99766), light.dusk * 0.5);
+        let snow = mixc(light.tint(0x6D92A0, 0xE4F4F8), rgb(0xFACB90), light.dusk * 0.74);
+        let point = |i| {
+            let f = relief(i, 8, salt) * 0.76 + relief(i, 3, salt ^ 142) * 0.21
+                + hash2(i as u32, salt ^ 53) * 0.14;
+            vec2(i as f32 * step - off, base - peak * f)
         };
-        let ice = with_a(snow_light, 0.38 - 0.23 * slope + 0.25 * light.day);
-        p.quad4(a, b, snow(b), snow(a), [ice, ice, with_a(ice, 0.04), with_a(ice, 0.04)]);
+        let foot = HORIZON + 20.;
+        for i in cells(p, off, step, 35.) {
+            let a = point(i);
+            let b = point(i + 1);
+            p.quad(a, b, vec2(b.x, foot), vec2(a.x, foot), shade);
+            let snowpack = clamp01((base - a.y) / peak - 0.28);
+            let side = if a.y > b.y { 0.58 } else { 0.18 };
+            let ledge = vec2(a.x + step * hash2(i as u32, salt ^ 24), foot.min(a.y.max(b.y) + 14. + snowpack * 66.));
+            p.tri4(a, b, ledge, mixc(shade, sun, side), mixc(shade, sun, side * 0.9), shade);
+            let cap = a.lerp(ledge, snowpack * (0.36 + 0.38 * hash2(i as u32, salt ^ 5)));
+            p.tri(a, b, cap, mixc(shade, snow, (0.25 + snowpack) * side));
+            p.line(a.x, a.y, b.x, b.y, 1.35, with_a(snow, snowpack + 0.16));
+        }
     }
-
-    // Средний хребет (темнее и ниже, с более плотными снежными шапками).
-    let base2 = HORIZON + 16.0;
-    let amp2 = 76.0;
-    let off2 = pos * 0.0065;
-    let mut pts2 = [Vec2::ZERO; 48];
-    for (i, pt) in pts2.iter_mut().enumerate() {
-        let x = -36.0 + i as f32 * 13.0;
-        *pt = vec2(x, ridge_y(x, base2, amp2, 0.019, off2, 4.2));
-    }
-    let near = light.tint(0x08131D, 0x354F61);
-    for w in pts2.windows(2) {
-        let a = w[0];
-        let b = w[1];
-        p.quad(a, b, vec2(b.x, base2 + 26.0), vec2(a.x, base2 + 26.0), near);
-        p.quad4(
-            a,
-            b,
-            vec2(b.x, b.y + 5.0),
-            vec2(a.x, a.y + 5.0),
-            [
-                rgba(0xB8D5DE, 0.34),
-                rgba(0xB8D5DE, 0.34),
-                rgba(0x7FA2B0, 0.0),
-                rgba(0x7FA2B0, 0.0),
-            ],
-        );
-    }
-    // Тонкая линия тумана на стыке гор и равнины.
-    p.rect_grad_v(0.0, HORIZON - 6.0, LOGICAL_W, 26.0, rgba(0x16303A, 0.0), rgba(0x1B3B46, 0.55));
 }
 
-// ---------------------------------------------------------------------------
-// Проверки соседства со станциями и мостами
-// ---------------------------------------------------------------------------
+// Посёлки и котельные занимают отдельные участки долины, на одной полке.
+// Дым всегда начинается у среза трубы и постепенно рассеивается.
+fn settlement(p: &mut Painter, x: f32, y: f32, key: u32, works: bool, t: f32, light: Daylight) {
+    let wall = light.tint(0x162835, 0x405A64);
+    let shadow = light.tint(0x0C1A24, 0x253C4A);
+    let ice = light.tint(0x7895A6, 0xCCE0E6);
+    let count = if works { 5 } else { 7 };
+    let pitch = if works { 58. } else { 42. };
+    let mut last_stack = None;
+    for i in 0..count {
+        let n = key.wrapping_add(i);
+        let sx = x + i as f32 * pitch + 8. * hash2(n, 220);
+        let w = pitch * (0.45 + 0.35 * hash2(n, 221));
+        let h = if works { 34. } else { 15. } + 15. * hash2(n, 222);
+        let top = y - h;
+        if works || hash2(n, 225) > 0.66 {
+            let chimney = sx + w * 0.7;
+            let width = if works { 7. } else { 3. };
+            let mouth = top - if works { 24. + hash2(n, 223) * 66. } else { 14. };
+            p.rect(chimney, mouth, width, top - mouth + 2., shadow);
+            if works {
+                if let Some(previous) = last_stack {
+                    p.rect(previous, y - 52., chimney - previous, 4., shadow);
+                }
+                last_stack = Some(chimney);
+                p.rect(chimney, mouth + 8., width, 5., rgb(0x7D443A));
+                p.rect(chimney + 2., mouth - 2., 2., 2., rgb(0xEE634B));
+            }
+            let phase = hash2(n, 224) + t * 0.18;
+            for k in 0..6 {
+                let f = (phase + k as f32 / 6.).fract();
+                let r = width * (0.8 + 2.7 * f);
+                p.circle_grad(chimney + width * 0.5 - 54. * f * f, mouth - 49. * f,
+                    r * 1.5, r, with_a(ice, (1. - f) * 0.37), with_a(ice, 0.), 8);
+            }
+        }
+        p.rect(sx, top, w, h, wall);
+        p.rect(sx, top, w * 0.19, h, shadow);
+        if works {
+            p.rect(sx - 1., top - 2., w + 2., 2., ice);
+            p.rect(sx + 4., y - 17., w * 0.36, 17., shadow);
+        } else {
+            let peak = vec2(sx + 0.44 * w, top - w * 0.38);
+            p.tri(vec2(sx - 2., top), peak, vec2(sx + w + 2., top), shadow);
+            p.line(sx - 2., top, peak.x, peak.y, 2.5, ice);
+            p.line(peak.x, peak.y, sx + w + 2., top, 1.7, ice);
+        }
+        for b in 0..(w / 7.) as u32 {
+            let c = if hash2(n, 226 + b) < 0.58 { rgb(0xE5A05E) } else { shadow };
+            p.rect(sx + 4. + b as f32 * 6., top + 5., 3., 5., c);
+        }
+        p.rect(sx - 3., y, w + 7., 2., with_a(shadow, 0.65));
+    }
+}
+
+fn draw_ground(p: &mut Painter, t: f32, pos: f32, gfx: GfxMode, light: Daylight, seed: u32) {
+    let far = light.tint(0x345365, 0xB9CED6);
+    let snow = light.tint(0x243D4C, 0x8FAAB8);
+    p.rect_grad_v(p.bounds.x, HORIZON + 14., p.bounds.w, 154., far, snow);
+    p.rect_grad_v(p.bounds.x, HORIZON + 168., p.bounds.w, 570., snow, light.tint(0x0B151D, 0x395263));
+
+    // Дальняя тайга, затем участки с жильём, промзоной или озером.
+    let off = pos * PX_PER_M * 0.236;
+    let pine = light.tint(0x1A3340, 0x547481);
+    let step = if gfx == GfxMode::Eco { 14. } else { 9. };
+    for i in cells(p, off, step, 17.) {
+        let x = i as f32 * step - off;
+        let y = 409. + 32. * relief(i, 22, seed ^ 87);
+        let high = 12. + 26. * hash2(i as u32, seed ^ 63);
+        p.rect(x - 1., y - 5., step + 2., 451. - y, pine);
+        p.tri(vec2(x - step, y), vec2(x + 3., y - high), vec2(x + step, y), pine);
+    }
+    p.rect_grad_v(p.bounds.x, 426., p.bounds.w, 27., with_a(far, 0.), far);
+    let off = pos * PX_PER_M * 0.39;
+    for i in cells(p, off, 438., 64.) {
+        let key = (i as u32).wrapping_mul(79) ^ seed;
+        let x = i as f32 * 438. - off + hash2(key, 226) * 68.;
+        let y = 461. + 34. * hash2(key, 227);
+        let kind = hash2(key, 228);
+        if kind < 0.34 {
+            settlement(p, x, y, key, kind < 0.13, t, light);
+        } else if kind < 0.54 {
+            // Лёд озера заканчивается у ломаного берега, трещины неподвижны.
+            let ice = light.tint(0x527583, 0xC6E5E8);
+            let w = 186. + hash2(key, 229) * 132.;
+            p.poly(&[vec2(x, y), vec2(x + 55., y - 10.), vec2(x + w * 0.75, y - 14.),
+                vec2(x + w, y - 3.), vec2(x + w * 0.72, y + 22.), vec2(x + 64., y + 16.)], ice);
+            for j in 0..6 {
+                let cx = x + 33. + hash2(key, 230 + j) * (w - 92.);
+                let cy = y + hash2(key, 238 + j) * 10.;
+                p.line(cx, cy, cx + 16., cy - 7., 1., snow);
+                p.line(cx + 16., cy - 7., cx + 28., cy - 5., 1., snow);
+            }
+        } else {
+            let count = if gfx == GfxMode::Eco { 9 } else { 19 };
+            for j in 0..count {
+                let cx = x + j as f32 * 312. / count as f32;
+                let h = 16. + hash2(key, 244 + j) * 51.;
+                let cy = y + hash2(key, 270 + j) * 10.;
+                p.tri(vec2(cx - h * 0.25, cy), vec2(cx, cy - h), vec2(cx + h * 0.25, cy), pine);
+                p.rect(cx - 1., cy, 2., 4., pine);
+            }
+        }
+    }
+}
 
 fn station_near(s: f32, margin: f32) -> bool {
-    STATION_POS
-        .iter()
-        .any(|&st| s >= st - 112.0 - margin && s <= st + 72.0 + margin)
+    STATION_POS.iter().any(|&st| s >= st - 112. - margin && s <= st + 72. + margin)
 }
 
-fn bridge_near(hazards: &[crate::state::Hazard], s: f32, pad: f32) -> bool {
-    hazards.iter().any(|h| {
-        h.kind == HazardKind::Bridge && s >= h.pos - pad && s <= h.pos + h.len + pad
+fn reserved(game: &Game, s: f32, pad: f32) -> bool {
+    station_near(s, pad) || game.run.hazards.iter().any(|h| {
+        s >= h.pos - pad && s <= h.pos + h.len + pad
     })
-}
-
-fn draw_ground(p: &mut Painter, t: f32, pos: f32, gfx: GfxMode, light: Daylight) {
-    let far = light.tint(0x0D1920, 0x8FAAB5);
-    let flat = light.tint(0x172730, 0x72909E);
-    let bank = light.tint(0x1C2E37, 0x517282);
-    p.rect_grad_v(0.0, HORIZON + 8.0, LOGICAL_W, 150.0, far, flat);
-    p.rect_grad_v(0.0, HORIZON + 158.0, LOGICAL_W, 122.0, flat, bank);
-    p.rect_grad_v(0.0, HORIZON + 280.0, LOGICAL_W, PANEL_Y - HORIZON - 272.0, bank, light.tint(0x0C161C, 0x2F4853));
-    if light.dusk > 0.01 {
-        p.circle_grad(light.sun.x, HORIZON + 15.0, 136.0, 175.0,
-            rgba(0xFFD691, 0.40 * light.dusk), rgba(0xFFD691, 0.0), 18);
-    }
-    // Дальняя дымка над снегом.
-    p.rect_grad_v(0.0, HORIZON + 6.0, LOGICAL_W, 60.0, rgba(0x52A5B8, 0.12), rgba(0x52A5B8, 0.0));
-
-    // Пологие снежные гряды с параллаксом.
-    let layers = if gfx == GfxMode::Eco { 5 } else { 8 };
-    for i in 0..layers {
-        let fi = i as f32;
-        let y0 = 432.0 + fi * 23.0 + fi * fi * 0.9;
-        let alpha = 0.035 + 0.02 * ((i * 37) % 5) as f32 / 4.0;
-        let scroll = pos * PX_PER_M * (0.08 + fi * 0.035);
-        let mut x = -20.0;
-        let amp = 4.0 + fi * 1.6;
-        while x < LOGICAL_W + 20.0 {
-            let x2 = x + 26.0;
-            let wave = |xx: f32| -> f32 {
-                let wx = xx + scroll;
-                y0 + (wx * 0.014 + fi * 1.9).sin() * amp + (wx * 0.037 + fi).sin() * amp * 0.4
-            };
-            let y1 = wave(x);
-            let y2 = wave(x2);
-            let col = if i % 3 == 0 {
-                rgba(0x9BC2D0, alpha * 0.9)
-            } else {
-                rgba(0x3F7283, alpha)
-            };
-            let clear = with_a(col, 0.0);
-            p.quad4(
-                vec2(x, y1),
-                vec2(x2, y2),
-                vec2(x2, y2 + 7.0 + fi * 1.2),
-                vec2(x, y1 + 7.0 + fi * 1.2),
-                [col, col, clear, clear],
-            );
-            x = x2;
-        }
-    }
-
-    // Светлая «лыжня» вдоль полотна (отражение неба на утоптанном снегу).
-    p.rect_grad_v(0.0, 548.0, LOGICAL_W, 74.0, rgba(0x52A5B8, 0.0), rgba(0x4D8795, 0.10));
-    p.rect_grad_v(0.0, 622.0, LOGICAL_W, 106.0, rgba(0x4D8795, 0.10), rgba(0x05090C, 0.0));
-
-    // Заметённые ориентиры на дальнем плане (столбы, развалины) — редкие силуэты.
-    for i in 0..5u32 {
-        let mx = wrap(hash2(i, 77) * 760.0 - pos * PX_PER_M * 0.16, 700.0) - 80.0;
-        let hy = HORIZON + 22.0 + hash2(i, 78) * 26.0;
-        let hh = 12.0 + hash2(i, 79) * 26.0;
-        let w = 3.0 + hash2(i, 80) * 4.0;
-        p.rect(mx, hy - hh, w, hh, rgba(0x060C11, 0.75));
-        if i % 2 == 0 {
-            p.rect(mx - w * 0.8, hy - hh, w * 2.6, 2.4, rgba(0x060C11, 0.75));
-        }
-        if (i + (t * 0.2) as u32) % 3 == 0 {
-            p.circle_grad(mx + w * 0.5, hy - hh - 1.0, 5.0, 5.0, rgba(0xC93B38, 0.30), rgba(0xC93B38, 0.0), 8);
-            p.rect(mx + w * 0.5 - 0.8, hy - hh - 2.0, 1.6, 1.6, rgba(0xC93B38, 0.85));
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2101,6 +2151,7 @@ fn draw_window_glow(
 fn draw_car(
     p: &mut Painter,
     xf: &Xf,
+    chassis: &Xf,
     left: f32,
     right: f32,
     idx: usize,
@@ -2126,7 +2177,7 @@ fn draw_car(
     let loco = if sv.demo { game.book.preferences.loco } else { game.run.loco };
 
     // Колёса и тележки (позади корпуса).
-    draw_wheels_and_bogies(p, xf, left, right, idx, wheel_angle, gfx);
+    draw_wheels_and_bogies(p, chassis, left, right, idx, wheel_angle, gfx);
 
     // Цвета корпуса по типу вагона.
     let (top_col, bot_col, roof_col) = match idx {
@@ -2537,13 +2588,19 @@ fn draw_car(
             draw_window_glow(p, xf, x, -10.0, 15.0, 9.0, rgb(0xFF510D), 0.66, gfx);
         }
     }
-    // Сцепка с соседним вагоном слева (вагоны сзади).
-    if idx < 3 {
-        let gx = left - CAR_GAP - 1.0;
-        p.rect_xf(xf, gx, -25.0, CAR_GAP + 2.5, 5.0, rgb(0x070B0F));
-        p.circle_xf(xf, left - CAR_GAP * 0.5, -22.5, 2.0, 2.0, rgb(0x8C744B), 8);
-        p.line_xf_helper(xf, gx, -25.0, gx + CAR_GAP + 2.5, -25.0, 0.9, rgba(0xB7CDD9, 0.25));
-    }
+}
+
+// Колёса остаются на пути, кузов на рессорах реагирует на стыки рельсов.
+// Фаза определяется пройденным расстоянием и смещением конкретной тележки.
+fn sprung_body(mut frame: Xf, sv: &SceneVals, index: usize) -> Xf {
+    let movement = smoothstep(0., 85., sv.speed);
+    let phase = (sv.pos - index as f32 * (CAR_W + CAR_GAP) / PX_PER_M)
+        * (std::f32::consts::TAU / 14.);
+    frame.oy += movement * (phase.sin() * 0.65 + (phase * 0.41).sin() * 0.38);
+    let pitch = movement * (phase.cos() * 0.005 + sv.brake * 0.007);
+    let (sn, cs) = pitch.sin_cos();
+    (frame.c, frame.s) = (frame.c * cs - frame.s * sn, frame.s * cs + frame.c * sn);
+    frame
 }
 
 /// Наклон каждого вагона по высотам рельса под его тележками.
@@ -2567,14 +2624,23 @@ fn draw_train(
 ) {
     let pos = sv.pos;
     let nose_x = CAR_W * 0.5;
-    let xf = car_frame(track, pos, 0);
-    // Пройденная по экрану длина дуги равна пути состава.
+    let bogies: [Xf; CAR_COUNT] = std::array::from_fn(|i| car_frame(track, pos, i));
+    let bodies: [Xf; CAR_COUNT] = std::array::from_fn(|i| sprung_body(bogies[i], sv, i));
+    let xf = bodies[0];
     let angle = pos * PX_PER_M / 8.4;
+    for pair in bodies.windows(2) {
+        let a = pair[0].map(-nose_x + 2., -21.);
+        let b = pair[1].map(nose_x - 2., -21.);
+        p.line(a.x, a.y, b.x, b.y, 5., rgb(0x070B0F));
+        p.line(a.x, a.y - 1., b.x, b.y - 1., 1., rgb(0x455462));
+        let link = (a + b) * 0.5;
+        p.circle(link.x, link.y, 2., 2., rgb(0x8C744B), 8);
+    }
     for i in (0..CAR_COUNT).rev() {
-        let car = car_frame(track, pos, i);
+        let car = bogies[i];
         p.circle_grad(car.ox - 6.0, car.oy + 11.0, 54.0, 11.0,
             rgba(0x010305, 0.76), rgba(0x010305, 0.0), 12);
-        draw_car(p, &car, -nose_x, nose_x, i, game, sv, gfx, t, angle);
+        draw_car(p, &bodies[i], &car, -nose_x, nose_x, i, game, sv, gfx, t, angle);
     }
 
     // --- Дым из трубы локомотива ---
@@ -2611,7 +2677,7 @@ fn draw_train(
         game.run.valve_blow || game.run.fx_vent > 0.0 || sv.pressure > 86.0
     };
     if venting {
-        let reactor_vent = car_frame(track, pos, 1).map(nose_x - 18.5, -74.0);
+        let reactor_vent = bodies[1].map(nose_x - 18.5, -74.0);
         let n = if gfx == GfxMode::Eco { 3 } else { 6 };
         for k in 0..n {
             let fk = k as f32;
@@ -2677,7 +2743,7 @@ fn draw_train(
     draw_stack_sparks(p, &xf, nose_x, sv, gfx, t);
 
     // --- Искры и эффекты ударов ---
-    draw_sparks(p, &xf, nose_x, game, sv, gfx, t);
+    draw_sparks(p, &bogies[0], nose_x, game, sv, gfx, t);
 }
 
 /// Оранжевые искры и жаркое свечение из дымовой трубы при тяге выше 75%.
@@ -2788,7 +2854,7 @@ fn draw_sparks(
             let vy = (-14.0 + h2 * 28.0) * ph + 64.0 * ph * ph;
             let x = start.x + vx;
             let y = start.y + vy;
-            if y > PANEL_Y - 20.0 || x < 20.0 || x > 540.0 {
+            if y > PANEL_Y - 20.0 || x < p.bounds.x || x > p.bounds.right() {
                 continue;
             }
             let alpha = (1.0 - ph) * (0.4 + 0.5 * speed01) * if gfx == GfxMode::Ultra { 0.9 } else { 0.65 };
@@ -2857,228 +2923,104 @@ fn draw_sparks(
 // Снегопад, позёмка, передний план
 // ---------------------------------------------------------------------------
 
-fn draw_snow(p: &mut Painter, _game: &Game, sv: &SceneVals, pos: f32, t: f32, gfx: GfxMode) {
-    // Крио-шторм: плотнее снег, сильнее ветер, ниже видимость.
-    let cryo = sv.cryo01.max(0.88 * smoothstep(0.5, 1.0, sv.front.snow));
-    let (base_count, base_wind) = match gfx {
-        GfxMode::Eco => (26usize, 1.0f32),
-        GfxMode::Med => (70, 1.45),
-        GfxMode::Ultra => (176, 2.05),
+fn draw_snow(p: &mut Painter, game: &Game, sv: &SceneVals, pos: f32, t: f32, gfx: GfxMode) {
+    let storm = sv.cryo01.max(smoothstep(0.55, 1., sv.front.snow));
+    let density = (sv.front.snow * 1.3).max(storm);
+    if density < 0.01 { return; }
+    let count = match gfx {
+        GfxMode::Eco => 21,
+        GfxMode::Med => 48,
+        GfxMode::Ultra => 78,
     };
-    let density = (0.12 + sv.front.snow * 2.4).min(1.0).max(cryo);
-    let particles = base_count as f32 * (density + 0.55 * cryo);
-    let count = particles.ceil() as usize;
-    // Отдельный быстрый слой в бурю, без скачка обычных снежинок.
-    let gust = t * 1.75;
-    let squall = 0.5 + 0.5 * gust.cos();
-    // Порывы метели в ULTRA: полупрозрачные полосы позёмки.
-    if gfx == GfxMode::Ultra {
-        for k in 0..4 {
-            let fk = k as f32;
-            let y = 540.0 + fk * 42.0 + (t * 0.5 + fk * 2.2).sin() * 8.0;
-            let x = wrap(t * (110.0 + fk * 34.0) + fk * 180.0, 900.0) - 260.0;
-            p.quad4(
-                vec2(x, y - 5.0),
-                vec2(x + 260.0, y - 10.0),
-                vec2(x + 260.0, y + 4.0),
-                vec2(x, y + 6.0),
-                [rgba(0xBFDCE6, 0.0), rgba(0xBFDCE6, 0.07 * density), rgba(0xBFDCE6, 0.07 * density), rgba(0xBFDCE6, 0.0)],
-            );
-        }
-    }
-    for i in 0..count {
-        let u = i as u32;
-        let bx = hash2(u, 301);
-        let by = hash2(u, 302);
-        let sp = 0.55 + hash2(u, 303) * 0.95;
-        let sway = 18.0 * (t * (0.6 + sp * 0.5) + i as f32 * 1.37).sin();
-        let wind = base_wind * if i < base_count { 1.0 } else { 1.85 };
-        let x = wrap(bx * 640.0 - t * (52.0 + sp * 72.0) * wind - pos * 1.7 * sp + sway - 48.0 * cryo * gust.sin(), 640.0) - 50.0;
-        let y = 54.0 + wrap(by * 820.0 + t * (22.0 + 62.0 * sp) + 8.0 * (t + i as f32 * 0.7).sin(), 820.0);
-        if x < -14.0 || x > LOGICAL_W + 14.0 {
-            continue;
-        }
-        let size_mul = match gfx {
-            GfxMode::Eco => 0.82,
-            GfxMode::Med => 1.0,
-            GfxMode::Ultra => 1.16,
-        };
-        let r = (0.65 + hash2(u, 304) * 1.45) * size_mul;
-        let alpha = (0.20 + 0.62 * hash2(u, 305)) * (1.0 + cryo * squall * 0.30)
-            * (particles - i as f32).min(1.0) * (0.35 + 0.65 * density);
-        let col = with_a(mixc(C_SNOW, C_FROST, hash2(u, 306) * 0.55), alpha);
-        let gust = 0.75 + 0.25 * (t * (1.2 + sp) + i as f32).sin();
-        match gfx {
-            GfxMode::Eco => {
-                p.rect(x, y, r, r, with_a(col, alpha * gust));
-            }
-            GfxMode::Med => {
-                if i % 7 == 0 {
-                    p.line(x, y, x - 5.0 - sp * 4.0, y + 2.0 + sp, r * 0.8, with_a(col, alpha * 0.72));
+    // Ветер сносит хлопья в глубине медленнее, чем рядом с камерой.
+    // При смене погоды меняется прозрачность, а не фаза движения.
+    for layer in 0..3 {
+        let f = layer as f32;
+        let strength = if layer == 2 { storm } else { density };
+        if strength <= 0.01 { continue; }
+        let wind = [9., 22., 153.][layer];
+        let off = pos * PX_PER_M * (0.25 + f * 0.48) + t * wind;
+        for cell in cells(p, off, 540., 24.) {
+            let key = (cell as u32).wrapping_mul(313) ^ (layer as u32 * 97) ^ game.run.seed;
+            for i in 0..count {
+                let n = key.wrapping_add(i);
+                let r = hash2(n, 955);
+                let x = (cell as f32 + hash2(n, 956)) * 540. - off + (t * 1.4 + i as f32).sin() * 9.;
+                if x < p.bounds.x || x > p.bounds.right() { continue; }
+                let y = 62. + wrap(hash2(n, 957) * 842. + t * (17. + f * 12. + r * 23.), 842.);
+                let size = 1. + r * 1.25 + f * 0.38;
+                let alpha = (0.2 + 0.62 * r) * strength.min(1.) * smoothstep(70., 199., y)
+                    * (1. - smoothstep(649., 872., y));
+                let color = rgba(0xDAF1F8, alpha);
+                if layer == 2 {
+                    p.line(x, y, x + 4. + r * 8., y - 2.6, 1.5, color);
                 } else {
-                    p.circle(x, y, r, r * 0.9, with_a(col, alpha * gust), 6);
-                }
-            }
-            GfxMode::Ultra => {
-                if i % 3 == 0 {
-                    let len = 8.0 + sp * (14.0 + 16.0 * cryo * squall);
-                    p.line(x, y, x - len, y + len * 0.32, r * 0.95, with_a(col, alpha * 0.72 * gust));
-                    p.circle(x, y, r * 0.75, r * 0.75, with_a(col, alpha * 0.8), 6);
-                } else {
-                    p.circle(x, y, r, r * 0.92, with_a(col, alpha * gust), 6);
+                    p.rect(x, y, size, size, color);
+                    if gfx == GfxMode::Ultra && layer == 1 && r > 0.93 {
+                        p.circle_grad(x, y, 6., 6., rgba(0xDBE8EF, alpha * 0.45), rgba(0xDBE8EF, 0.), 8);
+                    }
                 }
             }
         }
     }
-    // В ULTRA — редкие крупные снежинки на переднем плане (боке).
-    if gfx == GfxMode::Ultra {
-        for i in 0..10u32 {
-            let bx = hash2(i, 321);
-            let by = hash2(i, 322);
-            let x = wrap(bx * 600.0 - t * (78.0 + i as f32 * 5.0) - pos * 2.6 + 16.0 * (t + i as f32).sin(), 600.0) - 30.0;
-            let y = SCENE_Y + wrap(by * 562.0 + t * (72.0 + i as f32 * 4.0), 562.0);
-            let r = 2.2 + hash2(i, 323) * 2.0;
-            p.circle_grad(x, y, r * 2.4, r * 2.4, rgba(0xCFE8F0, 0.40), rgba(0xCFE8F0, 0.0), 8);
-            p.circle(x, y, r * 0.8, r * 0.8, rgba(0xECF7FB, 0.6), 6);
-        }
-    }
+}
 
-    // --- Крио-шторм: белая мгла, порывы и снежные струи, скрывающие путь ---
-    if cryo > 0.02 {
-        // Сплошная дымка по всей сцене (гуще к земле).
-        p.rect_grad_v(
-            0.0,
-            SCENE_Y,
-            LOGICAL_W,
-            280.0,
-            rgba(0xB9CED8, 0.09 * cryo),
-            rgba(0xB9CED8, 0.26 * cryo),
-        );
-        p.rect_grad_v(
-            0.0,
-            SCENE_Y + 280.0,
-            LOGICAL_W,
-            282.0,
-            rgba(0xB9CED8, 0.26 * cryo),
-            rgba(0xB9CED8, 0.12 * cryo),
-        );
-        // Порывы белой мглы: мягкие радиальные облака без жёстких краёв.
-        for k in 0..4 {
-            let fk = k as f32;
-            let y = 270.0 + fk * 104.0 + (t * 0.7 + fk * 1.9).sin() * 14.0;
-            let x = wrap(-t * (120.0 + fk * 34.0) + fk * 190.0, 960.0) - 330.0;
-            p.circle_grad(
-                x + 120.0,
-                y,
-                190.0,
-                80.0,
-                rgba(0xC7DAE2, (0.14 + 0.21 * squall) * cryo),
-                rgba(0xC7DAE2, 0.0),
-                14,
-            );
-        }
-        // Быстрые снежные струи.
-        let streaks = match gfx {
-            GfxMode::Eco => 5usize,
-            GfxMode::Med => 9,
-            GfxMode::Ultra => 14,
+// Склон начинается сразу под подушкой рельсов. Передний план проходит
+// быстрее насыпи, но его гребень всегда ниже рельсов в той же абсциссе.
+fn draw_embankment(p: &mut Painter, track: &Track, pos: f32, game: &Game, light: Daylight, gfx: GfxMode) {
+    let seed = game.run.seed;
+    let foot = p.bounds.bottom().max(1090.);
+    let snow = light.tint(0x48687B, 0xA2BCC8);
+    let rock = light.tint(0x111F2A, 0x334C59);
+    for layer in 0..2 {
+        let off = pos * PX_PER_M * (1. + layer as f32 * 0.23) - TRAIN_X;
+        let step = if layer == 0 { 31. } else { 44. };
+        let point = |i| {
+            let x = i as f32 * step - off;
+            let y = rail_y(track, pos + (x - TRAIN_X) / PX_PER_M, pos);
+            let drift = 12. * hash2(i as u32, seed ^ 10) + 50. * relief(i, 5, seed ^ 52);
+            vec2(x, if layer == 0 { y + 18. } else { (y + 102. + drift).max(656.) })
         };
-        for k in 0..streaks {
-            let uk = k as u32 + 900;
-            let yy = SCENE_Y + wrap(hash2(uk, 331) * 562.0 + t * 40.0, 562.0);
-            let xx = wrap(hash2(uk, 332) * 760.0 - t * (360.0 + k as f32 * 40.0) - pos * 3.0, 760.0) - 80.0;
-            let len = 34.0 + hash2(uk, 333) * 46.0;
-            p.line(xx, yy, xx - len, yy + len * 0.22, 1.4, rgba(0xE3F1F6, 0.28 * cryo));
+        for i in cells(p, off, step, 64.) {
+            let n = i as u32 ^ seed;
+            let a = point(i);
+            let b = point(i + 1);
+            let face = if layer == 0 { snow } else { mixc(rock, snow, 0.42) };
+            let za = a + vec2(0., 42. + 84. * relief(i, 4, seed ^ 23));
+            let zb = b + vec2(0., 42. + 84. * relief(i + 1, 4, seed ^ 23));
+            p.quad4(a, b, zb, za, [face, face, rock, rock]);
+            p.quad4(za, zb, vec2(b.x, foot), vec2(a.x, foot), [rock, rock, C_BG, C_BG]);
+            if layer == 0 {
+                let c = a.lerp(za, 0.40);
+                p.tri4(a, b, c, rock, rock, with_a(rock, 0.));
+                if gfx != GfxMode::Eco {
+                    for k in 0..4 {
+                        let q = a.lerp(b, hash2(n, 65 + k)) + vec2(0., 14. + hash2(n, 70 + k) * 30.);
+                        p.rect(q.x, q.y, 2. + hash2(n, 84 + k) * 4., 2., with_a(rock, 0.67));
+                    }
+                }
+            } else {
+                let h = hash2(n, 136);
+                if h > 0.78 {
+                    draw_rock(p, a.x, a.y + 12., 32. + h * 30., 21. + hash2(n, 137) * 26., 0.35, h);
+                } else if h < 0.16 {
+                    draw_fir(p, a.x, a.y + 29., 47. + hash2(n, 135) * 39., 0.2, 0.48, h);
+                }
+            }
         }
     }
 }
 
-fn draw_foreground_back(p: &mut Painter, light: Daylight, pos: f32, t: f32, gfx: GfxMode) {
-    let crest = light.tint(0x15242C, 0x4E7081);
-    let scroll = pos * PX_PER_M * 0.62;
-    let steps = if gfx == GfxMode::Eco { 14 } else { 20 };
-    let mut prev: Option<Vec2> = None;
-    for i in 0..=steps {
-        let x = -30.0 + i as f32 * (600.0 / steps as f32);
-        let wx = x + scroll;
-        let y = 684.0 + (wx * 0.021).sin() * 5.0 + (wx * 0.047 + 1.3).sin() * 2.6;
-        if let Some(pv) = prev {
-            p.quad4(
-                pv,
-                vec2(x, y),
-                vec2(x, PANEL_Y + 14.0),
-                vec2(pv.x, PANEL_Y + 14.0),
-                [crest, crest, rgb(0x070D11), rgb(0x070D11)],
-            );
-            p.line(pv.x, pv.y, x, y, 1.5, rgba(0x9FBDCA, 0.32));
-        }
-        prev = Some(vec2(x, y));
-    }
-    // Тёмные кустики и сухая трава на дальнем краю сугроба.
-    for k in 0..8u32 {
-        let wx = hash2(k, 401) * 640.0;
-        let x = wrap(wx - scroll * 0.9, 620.0) - 40.0;
-        let y = 692.0 + hash2(k, 402) * 7.0;
-        for b in 0..3 {
-            let ang = -0.35 + b as f32 * 0.32 + (t * 0.7 + k as f32).sin() * 0.05;
-            let len = 10.0 + hash2(k * 3 + b, 403) * 13.0;
-            p.line(x, y, x + ang.sin() * len, y - ang.cos() * len, 1.2, rgba(0x060B0F, 0.85));
-        }
-    }
-}
-
-fn draw_foreground_front(p: &mut Painter, light: Daylight, pos: f32, t: f32, gfx: GfxMode) {
-    let crest = light.tint(0x101C23, 0x385466);
-    let scroll = pos * PX_PER_M * 1.05;
-    let steps = if gfx == GfxMode::Eco { 10 } else { 16 };
-    let mut prev: Option<Vec2> = None;
-    for i in 0..=steps {
-        let x = -30.0 + i as f32 * (600.0 / steps as f32);
-        let wx = x + scroll;
-        let y = 709.0 + (wx * 0.028 + 0.7).sin() * 5.5 + (wx * 0.061).sin() * 2.2;
-        if let Some(pv) = prev {
-            p.quad4(
-                pv,
-                vec2(x, y),
-                vec2(x, PANEL_Y + 175.0),
-                vec2(pv.x, PANEL_Y + 175.0),
-                [crest, crest, rgb(0x04080B), rgb(0x04080B)],
-            );
-            p.line(pv.x, pv.y, x, y, 1.8, rgba(0xB4D0DB, 0.34));
-        }
-        prev = Some(vec2(x, y));
-    }
-    p.rect_grad_v(0.0, 710.0, LOGICAL_W, 164.0, rgba(0x070C12, 0.0), rgb(0x070C12));
-    // Искры снега на переднем сугробе.
-    if gfx != GfxMode::Eco {
-        for k in 0..14u32 {
-            let wx = hash2(k, 411) * 600.0;
-            let x = wrap(wx - scroll, 600.0) - 30.0;
-            let y = 715.0 + hash2(k, 412) * 60.0;
-            let tw = 0.4 + 0.6 * (t * (1.5 + hash2(k, 413) * 2.0) + k as f32).sin().abs();
-            p.rect(x, y, 1.4, 1.4, rgba(0xD7EDF5, 0.55 * tw));
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Столбы и провода вдоль насыпи
-// ---------------------------------------------------------------------------
-
-fn draw_poles_and_wires(p: &mut Painter, track: &Track, pos: f32) {
-    let i0 = ((pos - 220.0) / 82.0).floor() as i32;
-    let i1 = ((pos + 100.0) / 82.0).ceil() as i32;
+fn draw_poles_and_wires(p: &mut Painter, track: &Track, pos: f32, game: &Game) {
+    let off = (pos - 12.) * PX_PER_M - TRAIN_X;
     let mut poles: Vec<(i32, f32, f32)> = Vec::new();
-    for i in i0..=i1 {
+    for i in cells(p, off, 82. * PX_PER_M, 205.) {
         let s = i as f32 * 82.0 + 12.0;
-        if s < 0.0 || s > 5030.0 || station_near(s, 46.0) {
+        if s < 0.0 || s > crate::state::TRACK_END || reserved(game, s, 23.) || hash2(i.div_euclid(6) as u32, game.run.seed) < 0.3 {
             continue;
         }
         let x = world_x(s, pos);
-        if x < -40.0 || x > 590.0 {
-            continue;
-        }
-        let by = 564.0 + (rail_y(track, s, pos) - RAIL_Y) * 0.45;
+        let by = rail_y(track, s, pos) - 9.;
         poles.push((i, x, by));
     }
     // Провода с провисанием (сначала — позади столбов).
@@ -3096,7 +3038,7 @@ fn draw_poles_and_wires(p: &mut Painter, track: &Track, pos: f32) {
             for k in 1..=segs {
                 let u = k as f32 / segs as f32;
                 let xx = xa + (xb - xa) * u;
-                let yy = ya + (yb - ya) * u - off - sag * 4.0 * u * (1.0 - u);
+                let yy = ya + (yb - ya) * u - off + sag * 4.0 * u * (1.0 - u);
                 let cur = vec2(xx, yy);
                 p.line(prev.x, prev.y, cur.x, cur.y, 1.05, rgba(0x182830, 0.9));
                 prev = cur;
@@ -3277,88 +3219,41 @@ fn draw_rock(p: &mut Painter, x: f32, base_y: f32, w: f32, h: f32, dim: f32, see
     p.circle(x - w * 0.08, base_y + 1.0, w * 0.58, 4.5 + seed * 2.0, rgba(0xBBD5DE, 0.18 + 0.18 * d), 12);
 }
 
-fn draw_scenery(p: &mut Painter, track: &Track, game: &Game, sv: &SceneVals, gfx: GfxMode) {
+fn draw_scenery(p: &mut Painter, track: &Track, game: &Game, sv: &SceneVals, gfx: GfxMode, light: Daylight) {
     let pos = sv.pos;
-    let hz = &game.run.hazards;
-    let rich = gfx != GfxMode::Eco;
-
-    // Дальние скалы.
-    let r0 = ((pos - 225.0) / 39.0).floor() as i32;
-    let r1 = ((pos + 95.0) / 39.0).ceil() as i32;
-    for i in r0..=r1 {
-        let s = i as f32 * 39.0 + hash2(i as u32, 91) * 20.0;
-        if s < 6.0 || s > 4990.0 || station_near(s, 130.0) || bridge_near(hz, s, 12.0) {
-            continue;
-        }
-        let x = world_x(s, pos);
-        if x < -60.0 || x > 600.0 {
-            continue;
-        }
-        let bw = 26.0 + hash2(i as u32, 92) * 34.0;
-        let bh = 20.0 + hash2(i as u32, 93) * 30.0;
-        let by = 514.0 + hash2(i as u32, 94) * 28.0 + (rail_y(track, s, pos) - RAIL_Y) * 0.25;
-        draw_rock(p, x, by, bw, bh, 0.58, hash2(i as u32, 95));
+    let seed = game.run.seed;
+    let off = pos * PX_PER_M - TRAIN_X;
+    // Ближняя полка повторяет выемки профиля пути. Корни и скалы стоят
+    // на этой полке, а не на независимо анимированной высоте.
+    let point = |i| {
+        let s = i as f32 * 25.;
+        let y = rail_y(track, s, pos) - 21. - relief(i, 4, seed ^ 12) * 48.;
+        vec2(world_x(s, pos), y)
+    };
+    let ice = light.tint(0x426175, 0xC3D9E4);
+    let side = light.tint(0x213744, 0x7C9AAB);
+    let range = cells(p, off, 25. * PX_PER_M, 77.);
+    for i in range.clone() {
+        let a = point(i);
+        let b = point(i + 1);
+        p.quad4(a, b, b + vec2(0., 106.), a + vec2(0., 106.), [ice, ice, side, side]);
     }
-
-    // Дальние ели.
-    let t0 = ((pos - 225.0) / 15.0).floor() as i32;
-    let t1 = ((pos + 95.0) / 15.0).ceil() as i32;
-    for i in t0..=t1 {
-        let s = i as f32 * 15.0 + hash2(i as u32, 101) * 9.0;
-        if s < 6.0 || s > 4992.0 || station_near(s, 125.0) || bridge_near(hz, s, 8.0) {
+    for i in range {
+        let n = i as u32 ^ seed;
+        let s = i as f32 * 25. + 4. + hash2(n, 140) * 12.;
+        if reserved(game, s, 28.) || ((s - 12.).rem_euclid(82.) - 41.).abs() > 29. {
             continue;
         }
-        if hash2(i as u32, 102) > 0.74 {
-            continue;
+        let a = point(i).lerp(point(i + 1), s / 25. - i as f32);
+        let rock = relief(i, 11, seed ^ 14);
+        let h = hash2(n, 142);
+        let by = a.y + 14. + hash2(n, 143) * 13.;
+        if rock > 0.61 {
+            let scale = (rock - 0.49) * 2.;
+            draw_rock(p, a.x, by, 44. + scale * 51., 22. + scale * (58. + h * 116.), 0.76, h);
+        } else if h > rock * 0.8 && (gfx != GfxMode::Eco || i % 2 == 0) {
+            draw_fir(p, a.x, by, 51. + h * 95., 0.65, 0.52 + hash2(n, 144) * 0.45, h);
         }
-        let x = world_x(s, pos);
-        if x < -40.0 || x > 585.0 {
-            continue;
-        }
-        let by = 512.0 + hash2(i as u32, 103) * 30.0 + (rail_y(track, s, pos) - RAIL_Y) * 0.22;
-        let th = 58.0 + hash2(i as u32, 104) * 38.0;
-        draw_fir(p, x, by, th, 0.55, 0.75, hash2(i as u32, 105));
-    }
-
-    // Ближние скалы.
-    let n0 = ((pos - 225.0) / 47.0).floor() as i32;
-    let n1 = ((pos + 95.0) / 47.0).ceil() as i32;
-    for i in n0..=n1 {
-        let s = i as f32 * 47.0 + 19.0 + hash2(i as u32, 111) * 22.0;
-        if s < 6.0 || s > 4990.0 || station_near(s, 145.0) || bridge_near(hz, s, 16.0) {
-            continue;
-        }
-        if hash2(i as u32, 112) > 0.8 {
-            continue;
-        }
-        let x = world_x(s, pos);
-        if x < -76.0 || x > 616.0 {
-            continue;
-        }
-        let bw = 34.0 + hash2(i as u32, 113) * 40.0;
-        let bh = 26.0 + hash2(i as u32, 114) * 34.0;
-        let by = 545.0 + hash2(i as u32, 115) * 22.0 + (rail_y(track, s, pos) - RAIL_Y) * 0.35;
-        draw_rock(p, x, by, bw, bh, 0.86, hash2(i as u32, 116));
-    }
-
-    // Ближние ели.
-    let q0 = ((pos - 225.0) / 18.0).floor() as i32;
-    let q1 = ((pos + 95.0) / 18.0).ceil() as i32;
-    for i in q0..=q1 {
-        let s = i as f32 * 18.0 + 7.0 + hash2(i as u32, 121) * 8.0;
-        if s < 6.0 || s > 4992.0 || station_near(s, 150.0) || bridge_near(hz, s, 12.0) {
-            continue;
-        }
-        if hash2(i as u32, 122) > 0.62 {
-            continue;
-        }
-        let x = world_x(s, pos);
-        if x < -68.0 || x > 608.0 {
-            continue;
-        }
-        let by = 550.0 + hash2(i as u32, 123) * 16.0 + (rail_y(track, s, pos) - RAIL_Y) * 0.4;
-        let th = 86.0 + hash2(i as u32, 124) * 52.0;
-        draw_fir(p, x, by, th, if rich { 0.95 } else { 0.8 }, 0.9, hash2(i as u32, 125));
     }
 }
 
@@ -3370,8 +3265,11 @@ fn draw_scenery(p: &mut Painter, track: &Track, game: &Game, sv: &SceneVals, gfx
 /// идут в тот же буфер геометрии, что и фонари и щиты.
 fn enamel_number(p: &mut Painter, x: f32, y: f32, n: u8, color: Color) {
     let masks = [0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f];
-    for (dx, digit) in [(-5.5, n / 10), (5.5, n % 10)] {
-        let bits = masks[digit as usize];
+    let digits = [n / 100, n / 10 % 10, n % 10];
+    let start = usize::from(n < 100);
+    for (k, digit) in digits.iter().enumerate().skip(start) {
+        let dx = (k as f32 - 1. - start as f32 * 0.5) * 10.;
+        let bits = masks[*digit as usize];
         for (i, (a, b, c, d)) in [
             (-3., -6., 3., -6.), (3., -6., 3., 0.), (3., 0., 3., 6.),
             (-3., 6., 3., 6.), (-3., 0., -3., 6.), (-3., -6., -3., 0.),
@@ -3473,7 +3371,7 @@ fn draw_stations(p: &mut Painter, track: &Track, pos: f32, t: f32, gfx: GfxMode)
     for (idx, &st) in STATION_POS.iter().enumerate() {
         let x0 = world_x(st - 108.0, pos);
         let x1 = world_x(st + 68.0, pos);
-        if x1 < -70.0 || x0 > 610.0 {
+        if x1 < p.bounds.x - 104. || x0 > p.bounds.right() + 104. {
             continue;
         }
         let base_rail = rail_y(track, st, pos);
@@ -3484,10 +3382,10 @@ fn draw_stations(p: &mut Painter, track: &Track, pos: f32, t: f32, gfx: GfxMode)
 
         // --- Дом станции (позади пути) ---
         let hx = world_x(st - 30.0, pos);
-        let hy = base_rail - 12.0;
+        let hy = plat_top;
         let hw = 104.0;
         let hh = 54.0;
-        if hx + hw > -30.0 && hx - hw < 590.0 {
+        if hx + hw > p.bounds.x - 90. && hx - hw < p.bounds.right() + 90. {
             // Тёплое зарево от станции.
             p.circle_grad(hx, hy - 20.0, 105.0, 64.0, rgba(0xE29A3B, 0.10), rgba(0xE29A3B, 0.0), 20);
             // Боковая стенка (2.5D).
@@ -3602,7 +3500,7 @@ fn draw_stations(p: &mut Painter, track: &Track, pos: f32, t: f32, gfx: GfxMode)
             let frac = (k as f32 + 0.5) / lamp_positions as f32;
             let ls = st - 108.0 + frac * 176.0;
             let lx = world_x(ls, pos);
-            if lx < -24.0 || lx > 570.0 {
+            if lx < p.bounds.x - 76. || lx > p.bounds.right() + 76. {
                 continue;
             }
             let py = rail_y(track, ls, pos) - 4.0;
@@ -3632,7 +3530,7 @@ fn draw_stations(p: &mut Painter, track: &Track, pos: f32, t: f32, gfx: GfxMode)
         }
 
         let sign_x = world_x(st - 97.0, pos);
-        if sign_x > -24.0 && sign_x < 564.0 {
+        if sign_x > p.bounds.x - 24. && sign_x < p.bounds.right() + 24. {
             let sy = plat_top;
             p.rect(sign_x - 2.0, sy - 89.0, 4.0, 89.0, rgb(0x0C1217));
             p.rect(sign_x - 19.0, sy - 105.0, 38.0, 26.0, C_SNOW);
@@ -3714,260 +3612,197 @@ fn draw_truss_range(
     p.line(xa, ya - 1.5, xb, yb - 1.5, 2.2, rgba(0xBFD8E2, 0.7));
 }
 
-fn draw_bridges(
-    p: &mut Painter,
-    track: &Track,
-    pos: f32,
-    game: &Game,
-    gfx: GfxMode,
-    t: f32,
-) {
+// Концы пролётов и стыки опор определяются по метрам пути, в том числе
+// на подъёмах. При обрушении пропадает только пролёт под составом.
+fn bridge_span(h: &crate::state::Hazard) -> (i32, f32) {
+    let count = (h.len * PX_PER_M / 112.).ceil().max(1.) as i32;
+    (count, h.len / count as f32)
+}
+
+fn collapsed_span(h: &crate::state::Hazard, pos: f32) -> Option<i32> {
+    if h.state != HazardState::Collapsed { return None; }
+    let (count, step) = bridge_span(h);
+    let middle = pos - crate::state::TRAIN_PX / (2. * PX_PER_M);
+    Some((((middle - h.pos) / step).floor() as i32).clamp(0, count - 1))
+}
+
+fn draw_bridges(p: &mut Painter, track: &Track, pos: f32, game: &Game, gfx: GfxMode, t: f32) {
     for h in &game.run.hazards {
-        if h.kind != HazardKind::Bridge {
-            continue;
-        }
+        if h.kind != HazardKind::Bridge { continue; }
         let x0 = world_x(h.pos, pos);
         let x1 = world_x(h.pos + h.len, pos);
-        if x1 < -80.0 || x0 > 620.0 {
-            continue;
+        if x1 < p.bounds.x - 96. || x0 > p.bounds.right() + 96. { continue; }
+        let (count, span) = bridge_span(h);
+        let gap = collapsed_span(h, pos);
+        let point = |i: i32| {
+            let s = h.pos + span * i as f32;
+            vec2(world_x(s, pos), rail_y(track, s, pos))
+        };
+        let key = h.pos as u32;
+        let river = matches!(key, 6210 | 14130 | 17150);
+        let depth = if h.limit >= 90. { 33. } else { 47. };
+        let steel = if h.state == HazardState::Crashed || h.limit < 40. { rgb(0x64362E) }
+            else if h.limit < 65. { rgb(0x523E36) }
+            else if h.limit < 90. { rgb(0x36434C) }
+            else { rgb(0x273747) };
+        let mut lowest = 0.0_f32;
+        for i in 0..=count { lowest = lowest.max(point(i).y); }
+        let floor = lowest + if river { 114. } else { 178. };
+        let bottom = p.bounds.bottom().max(floor + 140.);
+        for i in 0..count {
+            let a = point(i);
+            let b = point(i + 1);
+            let far = if river { rgb(0x38596B) } else { rgb(0x243E4C) };
+            let dark = if river { rgb(0x162E3D) } else { rgb(0x091219) };
+            p.quad4(a, b, vec2(b.x, floor + 2.), vec2(a.x, floor + 2.), [far, far, dark, dark]);
+            for k in 0..4 {
+                let n = (i * 4 + k) as u32;
+                let c = a.lerp(b, k as f32 * 0.25);
+                let ledge = c.y + 20. + hash2(n, key) * 62.;
+                let width = (b.x - a.x) * 0.25;
+                p.tri4(vec2(c.x, ledge), vec2(c.x + width, ledge + 9.), vec2(c.x + width, floor),
+                    dark, with_a(dark, 0.42), dark);
+                p.line(c.x, ledge, c.x + width, ledge + 9., 1.6, rgba(0xAEC8D3, 0.35));
+            }
         }
-        let y0 = track_y_at(track, h.pos, pos);
-        let y1 = track_y_at(track, h.pos + h.len, pos);
-        let depth = 56.0;
-        let crashed = h.state == HazardState::Crashed;
+        // Русло ограничено скалами. В сухом каньоне остается глубокая тень.
+        p.rect_grad_v(x0, floor, x1 - x0, bottom - floor,
+            if river { rgb(0x345F72) } else { rgb(0x080F16) }, rgb(0x050C12));
+        if river {
+            for j in 0..13 {
+                let x = x0 + 44. + hash2(j, key) * (x1 - x0 - 120.);
+                let y = floor + hash2(j + 16, key) * 94.;
+                let w = 12. + hash2(j + 32, key) * 21.;
+                p.quad(vec2(x, y), vec2(x + w, y - 3.), vec2(x + w - 8., y + 3.),
+                    vec2(x - 6., y + 6.), rgba(0x95BAC9, 0.36));
+            }
+        }
 
-        // Тёмное ущелье под мостом.
-        let top_y = y0.min(y1) + 30.0;
-        p.rect_grad_v(x0, top_y, x1 - x0, PANEL_Y + 30.0 - top_y, rgba(0x050B10, 0.96), rgb(0x070D12));
-        // Дальние откосы ущелья.
-        p.poly(
-            &[
-                vec2(x0 - 26.0, top_y - 4.0),
-                vec2(x0 + 28.0, top_y + 94.0),
-                vec2(x0 + 82.0, PANEL_Y + 34.0),
-                vec2(x0 - 40.0, PANEL_Y + 34.0),
-            ],
-            rgba(0x0A1319, 0.9),
-        );
-        p.poly(
-            &[
-                vec2(x1 + 26.0, top_y - 4.0),
-                vec2(x1 - 28.0, top_y + 94.0),
-                vec2(x1 - 82.0, PANEL_Y + 34.0),
-                vec2(x1 + 40.0, PANEL_Y + 34.0),
-            ],
-            rgba(0x0B151B, 0.9),
-        );
-        // Ледяные потёки на стенках ущелья.
-        p.poly(
-            &[
-                vec2(x0 - 4.0, top_y),
-                vec2(x0 + 12.0, top_y + 3.0),
-                vec2(x0 + 30.0, PANEL_Y + 30.0),
-                vec2(x0 + 16.0, PANEL_Y + 30.0),
-            ],
-            rgba(0x3B6D7B, 0.25),
-        );
-        p.poly(
-            &[
-                vec2(x1 + 4.0, top_y),
-                vec2(x1 - 12.0, top_y + 3.0),
-                vec2(x1 - 30.0, PANEL_Y + 30.0),
-                vec2(x1 - 16.0, PANEL_Y + 30.0),
-            ],
-            rgba(0x3B6D7B, 0.20),
-        );
-
-        // Опоры моста.
-        for (pi, frac) in [0.22f32, 0.5, 0.78].iter().enumerate() {
-            let px = x0 + (x1 - x0) * frac;
-            if px < -30.0 || px > 570.0 {
+        // Срезы берегов уходят в ложе под углом, снег лежит на уступах.
+        for (bank, dir) in [(point(0), 1.), (point(count), -1.)] {
+            let mut edge = bank + vec2(0., 17.);
+            for k in 0..6 {
+                let f = (k + 1) as f32 / 6.;
+                let toe = vec2(bank.x + dir * (13. + hash2(k, key) * 22. + 38. * f),
+                    bank.y + 17. + (floor - bank.y - 5.) * f);
+                let back = bank.x - dir * 44.;
+                p.quad4(vec2(back, edge.y), edge, toe, vec2(back, toe.y),
+                    [rgb(0x15232B), rgb(0x324654), rgb(0x12232F), rgb(0x0F1B24)]);
+                p.tri(edge, toe, vec2(bank.x, toe.y), rgba(0x040C13, 0.58));
+                p.line(edge.x - dir * 17., edge.y, edge.x, edge.y + 1., 2., rgba(0xC5DFE3, 0.62));
+                edge = toe;
+            }
+            p.quad(edge, vec2(bank.x + dir * 131., bottom), vec2(bank.x, bottom),
+                vec2(bank.x, edge.y), rgb(0x0B151D));
+            let ax = bank.x - dir * 12.;
+            p.rect(ax - 16., bank.y + 9., 32., depth + 18., rgb(0x18212A));
+            p.rect(ax - 18., bank.y + 9., 36., 7., rgb(0x51606A));
+            p.rect(ax - 17., bank.y + 8., 34., 2., C_SNOW_DIM);
+        }
+        for i in 1..count {
+            let q = point(i);
+            let y = q.y + depth;
+            let foot = floor + 8. + hash2(i as u32, key) * 12.;
+            p.quad(vec2(q.x - 8., y), vec2(q.x + 8., y), vec2(q.x + 14., foot),
+                vec2(q.x - 14., foot), rgb(0x14232C));
+            p.quad(vec2(q.x - 8., y), vec2(q.x - 2., y), vec2(q.x - 3., foot),
+                vec2(q.x - 14., foot), rgb(0x30434F));
+            for k in 1..5 {
+                let r = (foot - y) * k as f32 / 5.;
+                p.rect(q.x - 8. - k as f32, y + r, 16. + k as f32 * 2., 2., rgba(0x040A0E, 0.64));
+            }
+            p.rect(q.x - 18., foot - 5., 36., 8., rgb(0x0B1720));
+            p.rect(q.x - 16., y - 2., 32., 7., rgb(0x23343F));
+            p.rect(q.x - 17., y - 3., 34., 2., C_SNOW_DIM);
+        }
+        for i in 0..count {
+            let a = point(i);
+            let b = point(i + 1);
+            if gap == Some(i) {
+                for (q, dir) in [(a, 1.), (b, -1.)] {
+                    p.line(q.x, q.y, q.x + 27. * dir, q.y + 47., 5., steel);
+                    p.line(q.x, q.y + depth, q.x + 21. * dir, q.y + 69., 3., steel);
+                }
                 continue;
             }
-            let py = y0 + (y1 - y0) * frac;
-            let lean = if crashed && pi == 1 { 14.0 } else { 0.0 };
-            let top = py + 10.0 + depth;
-            // Тело опоры.
-            p.poly(
-                &[
-                    vec2(px - 14.0, PANEL_Y + 30.0),
-                    vec2(px - 9.0 + lean, top),
-                    vec2(px + 9.0 + lean, top),
-                    vec2(px + 14.0, PANEL_Y + 30.0),
-                ],
-                if pi == 1 { rgb(0x19242C) } else { rgb(0x151F26) },
-            );
-            p.poly(
-                &[
-                    vec2(px - 14.0, PANEL_Y + 30.0),
-                    vec2(px - 9.0 + lean, top),
-                    vec2(px - 2.0 + lean, top),
-                    vec2(px - 3.0, PANEL_Y + 30.0),
-                ],
-                rgba(0x334956, 0.55),
-            );
-            // Ригель и снег.
-            p.rect(px - 15.0 + lean, top - 3.0, 30.0, 5.0, rgb(0x263640));
-            p.rect(px - 13.0 + lean, top - 5.5, 26.0, 2.6, rgba(0xC2DAE3, 0.7));
-            // Поперечные схватки.
-            for k in 0..4 {
-                let yy = top + 20.0 + k as f32 * 36.0;
-                if yy < PANEL_Y + 20.0 {
-                    p.line(px - 11.0, yy, px + 11.0, yy + 22.0, 1.4, rgba(0x060B0F, 0.7));
-                    p.line(px + 11.0, yy, px - 11.0, yy + 22.0, 1.4, rgba(0x060B0F, 0.55));
-                }
-            }
-            if crashed && pi == 1 {
-                p.poly(
-                    &[
-                        vec2(px - 20.0, top - 2.0),
-                        vec2(px + 18.0 + lean, top - 14.0),
-                        vec2(px + 26.0 + lean, top - 3.0),
-                        vec2(px + 4.0, top + 24.0),
-                    ],
-                    rgb(0x10181E),
-                );
-            }
+            draw_truss_range(p, a.x, b.x, a.y, b.y, depth, steel, gfx);
         }
-
-        // Фермы и настил.
-        let truss_col = if crashed { rgb(0x2B2A2D) } else { rgb(0x22303A) };
-        if crashed {
-            let mid = (x0 + x1) * 0.5;
-            let ym = (y0 + y1) * 0.5;
-            draw_truss_range(p, x0, mid - 20.0, y0, ym - 2.0, depth, truss_col, gfx);
-            draw_truss_range(p, mid + 16.0, x1, ym + 2.0, y1, depth, truss_col, gfx);
-            // Обломки на краях разлома.
-            p.line(mid - 20.0, ym + 4.0, mid - 6.0, ym + 18.0, 2.4, truss_col);
-            p.line(mid - 13.0, ym + 20.0, mid - 2.0, ym + 46.0, 1.8, truss_col);
-            p.line(mid + 16.0, ym + 6.0, mid + 4.0, ym + 24.0, 2.4, truss_col);
-            // Красная подсветка аварии.
-            let pulse = 0.55 + 0.45 * (t * 4.0).sin();
-            p.circle_grad(mid, ym + 10.0, 70.0, 46.0, rgba(0xC93B38, 0.20 * pulse), rgba(0xC93B38, 0.0), 14);
-        } else {
-            draw_truss_range(p, x0, x1, y0, y1, depth, truss_col, gfx);
-        }
-
-        // Предупреждающий знак перед въездом на мост.
-        let sx = x0 - 18.0;
-        if sx > -30.0 && sx < 590.0 {
-            let sy = track_y_at(track, h.pos, pos) - 4.0;
-            let over = h.over > 0.0;
-            p.rect(sx - 1.4, sy - 46.0, 2.8, 46.0, rgb(0x0C1216));
-            p.rect(sx - 15.0, sy - 64.0, 30.0, 22.0, rgb(0x0B1014));
-            p.rect(sx - 15.0, sy - 64.0, 30.0, 2.0, if over { C_ALARM } else { C_BRASS });
-            p.rect(sx - 15.0, sy - 44.0, 30.0, 2.0, if over { C_ALARM } else { C_BRASS });
-            enamel_number(p, sx, sy - 53.0, h.limit.round().clamp(0.0, 99.0) as u8, C_WARM);
-            // Мигающий маячок.
-            let blink = 0.45 + 0.55 * (t * 5.0).sin().abs();
-            let lamp_col = if over || h.over > 0.0 { C_ALARM } else { C_BRASS };
-            p.circle_grad(sx, sy - 70.0, 16.0, 16.0, with_a(lamp_col, 0.35 * blink), with_a(lamp_col, 0.0), 10);
-            p.circle(sx, sy - 70.0, 2.8, 2.8, mixc(lamp_col, WHITE, 0.25), 10);
-        }
+        let sx = x0 - 21.;
+        let sy = rail_y(track, h.pos - 21. / PX_PER_M, pos);
+        let lamp = if h.over > 0. || h.limit < 40. { C_ALARM } else { C_BRASS };
+        p.rect(sx - 2., sy - 44., 4., 46., rgb(0x0C1216));
+        p.rect(sx - 19., sy - 65., 38., 24., lamp);
+        p.rect(sx - 17., sy - 63., 34., 20., rgb(0x0B1014));
+        enamel_number(p, sx, sy - 53., h.limit.round().clamp(0., 255.) as u8, C_WARM);
+        let pulse = 0.45 + 0.55 * (t * 5.).sin().abs();
+        p.circle_grad(sx, sy - 70., 16., 16., with_a(lamp, 0.40 * pulse), with_a(lamp, 0.), 10);
+        p.circle(sx, sy - 70., 2.8, 2.8, mixc(lamp, WHITE, 0.25), 10);
     }
 }
 
-// ---------------------------------------------------------------------------
-// Насыпь, шпалы, рельсы
-// ---------------------------------------------------------------------------
-
-fn rail_points(track: &Track, pos: f32) -> Vec<Vec2> {
-    let mut pts = Vec::new();
-    let mut s = pos - 215.0;
-    while s <= pos + 98.0 + 0.01 {
-        pts.push(vec2(world_x(s, pos), track_y_at(track, s, pos)));
-        s += 5.0;
-    }
-    pts
-}
-
-fn draw_track(p: &mut Painter, track: &Track, pos: f32, sv: &SceneVals, gfx: GfxMode) {
-    let pts = rail_points(track, pos);
-    // 1. Щебёночная подушка (градиентные полосы между сэмплами).
-    for w in pts.windows(2) {
-        let a = w[0];
-        let b = w[1];
-        p.quad4(
-            vec2(a.x, a.y + 9.0),
-            vec2(b.x, b.y + 9.0),
-            vec2(b.x, b.y + 31.0),
-            vec2(a.x, a.y + 31.0),
-            [rgb(0x1A232A), rgb(0x1A232A), rgb(0x0A1015), rgb(0x0A1015)],
-        );
-        // Снежный бруствер по задней кромке насыпи.
-        p.line(a.x, a.y + 8.2, b.x, b.y + 8.2, 2.6, rgba(0x9FBDCA, 0.34));
-        // Тёмная тень под нижней кромкой.
-        p.line(a.x, a.y + 32.0, b.x, b.y + 32.0, 3.0, rgba(0x020508, 0.55));
-    }
-
-    // 2. Шпалы.
-    let s_start = ((pos - 212.0) / 4.6).ceil() * 4.6;
-    let mut s = s_start;
-    while s <= pos + 96.0 {
-        let x = world_x(s, pos);
-        let y = track_y_at(track, s, pos);
-        let sl = rail_slope(track, s);
-        let inv = 1.0 / (1.0 + sl * sl).sqrt();
-        let nx = -sl * inv;
-        let ny = inv;
-        let cx = x;
-        let cy = y + 5.2;
-        let hl = 7.2;
-        let ht = 2.0;
-        let a = vec2(cx - nx * hl - ht, cy - ny * hl);
-        let b = vec2(cx + nx * hl - ht, cy + ny * hl);
-        let c = vec2(cx + nx * hl + ht, cy + ny * hl + 1.2);
-        let d = vec2(cx - nx * hl + ht, cy - ny * hl + 1.2);
-        p.quad(a, b, c, d, rgb(0x16191C));
-        p.line(a.x, a.y, b.x, b.y, 0.7, rgba(0x3C4B55, 0.6));
-        if gfx != GfxMode::Eco && ((s * 10.0) as i32 % 3 == 0) {
-            p.line(cx - nx * hl, cy - ny * hl + 0.5, cx - nx * hl * 0.2, cy - ny * hl * 0.2 + 0.5, 1.4, rgba(0xBBD5DE, 0.35));
+// В рельсовую сетку добавляем точки пролётов, чтобы отсыпка обрывалась
+// точно у устоя. В разрыве нет ни щебня, ни «висящих» шпал.
+fn draw_track(p: &mut Painter, track: &Track, pos: f32, sv: &SceneVals, gfx: GfxMode, game: &Game) {
+    let off = pos * PX_PER_M - TRAIN_X;
+    let first = (p.bounds.x + off) / PX_PER_M;
+    let last = (p.bounds.right() + off) / PX_PER_M;
+    let mut samples = ((first / 5.).floor() as i32..=(last / 5.).ceil() as i32)
+        .map(|i| i as f32 * 5.).collect::<Vec<_>>();
+    let mut gaps = Vec::new();
+    let mut decks = Vec::new();
+    for h in &game.run.hazards {
+        if h.kind != HazardKind::Bridge || h.pos > last || h.pos + h.len < first { continue; }
+        let (count, span) = bridge_span(h);
+        decks.push((h.pos, h.pos + h.len));
+        for i in 0..=count {
+            let s = h.pos + span * i as f32;
+            if s > first && s < last { samples.push(s); }
         }
-        s += 4.6;
-    }
-
-    // 3. Рельсы (тень, тело, световая кромка).
-    // 3a. Тень под рельсом.
-    for w in pts.windows(2) {
-        let a = w[0];
-        let b = w[1];
-        if gfx != GfxMode::Eco {
-            p.line(a.x, a.y + 2.4, b.x, b.y + 2.4, 5.0, rgba(0x030608, 0.55));
-        }
-        // Тело рельса.
-        p.line(a.x, a.y + 0.2, b.x, b.y + 0.2, 3.2, rgb(0x2C3B46));
-    }
-    // 3b. Верхняя грань рельса.
-    for w in pts.windows(2) {
-        let a = w[0];
-        let b = w[1];
-        p.line(a.x, a.y - 1.4, b.x, b.y - 1.4, 1.5, rgba(0xB7CDD9, 0.72));
-    }
-    // 3c. Тёплый блик от прожектора на рельсе впереди состава.
-    let glow_amt = (0.35 + 0.65 * sv.throttle).clamp(0.0, 1.0);
-    for w in pts.windows(2) {
-        let a = w[0];
-        let b = w[1];
-        let mid_s = pos + ((a.x + b.x) * 0.5 - TRAIN_X) / PX_PER_M;
-        if mid_s > pos - 4.0 && mid_s < pos + 58.0 {
-            let fade = 1.0 - (((mid_s - pos - 20.0) / 40.0).abs()).clamp(0.0, 1.0);
-            p.line(a.x, a.y - 2.3, b.x, b.y - 2.3, 1.5, rgba(0xFFE0A8, 0.45 * fade * glow_amt));
+        if let Some(i) = collapsed_span(h, pos) {
+            let s = h.pos + span * i as f32;
+            gaps.push((s, s + span));
         }
     }
-
-    // 4. Снежные сугробы вдоль путей.
-    let d0 = ((pos - 210.0) / 13.0).floor() as i32;
-    let d1 = ((pos + 95.0) / 13.0).ceil() as i32;
-    for i in d0..=d1 {
-        let s = i as f32 * 13.0 + hash2(i as u32, 141) * 10.0;
-        if station_near(s, 90.0) {
+    if !decks.is_empty() { samples.sort_unstable_by(f32::total_cmp); }
+    let broken = |s: f32| gaps.iter().any(|&(a, b)| s >= a && s < b);
+    let on_bridge = |s: f32| decks.iter().any(|&(a, b)| s >= a && s < b);
+    let point = |s: f32| vec2(world_x(s, pos), rail_y(track, s, pos));
+    for pair in samples.windows(2) {
+        let s = (pair[0] + pair[1]) * 0.5;
+        if pair[1] - pair[0] < 0.01 || broken(s) { continue; }
+        let a = point(pair[0]);
+        let b = point(pair[1]);
+        if on_bridge(s) {
+            p.line(a.x, a.y + 6., b.x, b.y + 6., 10., rgb(0x21313D));
             continue;
         }
-        let x = world_x(s, pos);
-        let y = track_y_at(track, s, pos) + 28.0 + hash2(i as u32, 142) * 9.0;
-        let rx = 12.0 + hash2(i as u32, 143) * 18.0;
-        let ry = 2.4 + hash2(i as u32, 144) * 2.6;
-        p.circle(x, y, rx, ry, rgba(0xB6D0DB, 0.12 + 0.10 * hash2(i as u32, 145)), 10);
+        p.quad4(a + vec2(0., 8.), b + vec2(0., 8.), b + vec2(0., 31.), a + vec2(0., 31.),
+            [rgb(0x1A232A), rgb(0x1A232A), rgb(0x0A1015), rgb(0x0A1015)]);
+        p.line(a.x, a.y + 8., b.x, b.y + 8., 2.6, rgba(0x9FBDCA, 0.34));
+        p.line(a.x, a.y + 32., b.x, b.y + 32., 3., rgba(0x020508, 0.55));
+    }
+    for i in cells(p, off, 4.6 * PX_PER_M, 4.) {
+        let s = i as f32 * 4.6;
+        if broken(s) { continue; }
+        let q = point(s);
+        let slope = (point(s + 1.).y - point(s - 1.).y) / (2. * PX_PER_M);
+        let a = q + vec2(6. * slope, -1.);
+        let b = q + vec2(-8. * slope, 13.);
+        p.line(a.x, a.y, b.x, b.y, 4., rgb(0x16191C));
+        p.line(a.x - 1., a.y, b.x - 1., b.y, 1., rgba(0x657F8C, 0.58));
+    }
+    for pair in samples.windows(2) {
+        let s = (pair[0] + pair[1]) * 0.5;
+        if pair[1] - pair[0] < 0.01 || broken(s) { continue; }
+        let a = point(pair[0]);
+        let b = point(pair[1]);
+        if gfx != GfxMode::Eco { p.line(a.x, a.y + 2.4, b.x, b.y + 2.4, 5., rgba(0x030608, 0.55)); }
+        p.line(a.x, a.y, b.x, b.y, 3.2, rgb(0x2C3B46));
+        p.line(a.x, a.y - 1.4, b.x, b.y - 1.4, 1.5, rgba(0xB7CDD9, 0.72));
+        let fade = 1. - ((s - pos - 20.) / 40.).abs();
+        if fade > 0. {
+            p.line(a.x, a.y - 2.3, b.x, b.y - 2.3, 1.5, rgba(0xFFE0A8, 0.45 * fade * (0.35 + 0.65 * sv.throttle)));
+        }
     }
 }
 
@@ -3989,7 +3824,7 @@ fn draw_ice_drifts(
         }
         let x0 = world_x(h.pos, pos);
         let x1 = world_x(h.pos + h.len, pos);
-        if x1 < -70.0 || x0 > 610.0 {
+        if x1 < p.bounds.x - 104. || x0 > p.bounds.right() + 104. {
             continue;
         }
         let mid_s = h.pos + h.len * 0.5;
@@ -4103,7 +3938,7 @@ mod viewport_tests {
 
     #[test]
     fn viewport_matches_touch_and_drawing() {
-        for (w, h) in [(540., 960.), (576., 1280.), (390., 844.), (1280., 720.)] {
+        for (w, h) in [(540., 960.), (576., 1280.), (390., 844.)] {
             let v = Viewport::new(w, h);
             let center = v.point(vec2(w, h) * 0.5).unwrap();
             assert!(center.distance(vec2(270., 480.)) < 0.01);
@@ -4114,6 +3949,43 @@ mod viewport_tests {
         }
         let tall = Viewport::new(576., 1280.);
         assert!((tall.extra - 120.).abs() < 0.01);
-        assert!(Viewport::new(1280., 720.).point(vec2(10., 300.)).is_none());
+        for (w, h) in [(1280., 720.), (2400., 1080.), (886., 820.)] {
+            let v = Viewport::new(w, h);
+            assert!((v.wide - 540. * w / h).abs() < 0.01);
+            assert!(v.point(vec2(w, h) * 0.5).unwrap().distance(vec2(v.wide * 0.5, 270.)) < 0.01);
+            assert!(v.point(vec2(10., 300.)).is_some());
+        }
     }
+
+    #[test]
+    fn bridge_gaps_match_only_collapsed_spans() {
+        for mut h in crate::state::build_hazards().into_iter().filter(|h| h.kind == HazardKind::Bridge) {
+            let (count, span) = bridge_span(&h);
+            assert!((span * count as f32 - h.len).abs() < 0.001);
+            h.state = HazardState::Crashed;
+            assert_eq!(collapsed_span(&h, h.pos), None);
+            h.state = HazardState::Collapsed;
+            assert_eq!(collapsed_span(&h, h.pos), Some(0));
+            let tail_clear = h.pos + h.len + crate::state::TRAIN_PX / PX_PER_M;
+            assert_eq!(collapsed_span(&h, tail_clear), Some(count - 1));
+        }
+    }
+
+    #[test]
+    fn camera_keeps_train_in_frame_and_shows_more_road_at_speed() {
+        let game = Game::new();
+        let mut scene = game.scene_vals();
+        scene.demo = false;
+        for (w, h) in [(390., 844.), (768., 1024.), (1280., 720.), (2400., 1080.), (886., 820.)] {
+            let v = Viewport::new(w, h);
+            scene.speed = 0.;
+            let slow = v.scene(&scene);
+            scene.speed = 120.;
+            let fast = v.scene(&scene);
+            assert!(fast.right() > slow.right());
+            assert!(fast.x < TRAIN_X - crate::state::TRAIN_PX);
+            assert!((fast.w / fast.h - v.texture_size().x / v.texture_size().y).abs() < 0.001);
+        }
+    }
+
 }

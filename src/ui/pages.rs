@@ -3,19 +3,30 @@ use super::*;
 use crate::consist::Fault;
 use crate::voyage::BADGES;
 
-const MODES: [&str; 3] = ["ДО КУПОЛА", "БЕСКОНЕЧНЫЙ", "РЕЙС ДНЯ"];
-const LEVELS: [&str; 3] = ["ЛЁГКИЙ", "ОБЫЧНЫЙ", "ТЯЖЁЛЫЙ"];
-const LOCOS: [&str; 5] = ["СЕВЕР", "БАСТИОН", "СТРИЖ", "БОРЕЙ", "КЕДР"];
-const PAINT: [&str; 3] = ["ЗАВОДСКАЯ", "СИГНАЛ", "ИНЕЙ"];
-const PREVIEW: Rect = Rect { x: 30.0, y: 466.0, w: 480.0, h: 144.0 };
+pub(super) const SPECS: [&str; 5] = ["121 км/ч · Универсальный. Прочность 100.",
+                "105 км/ч · Бронепоезд. Прочность 130, тяга −9%.",
+                "153 км/ч · Тяга +18%, расход угля +12%.",
+                "119 км/ч · Теплопотери −18%. Прочность 90.",
+                "128 км/ч · Давление +14%, уголь +9%. Корпус 115."];
+pub(super) const DIFFICULTY: [&str; 3] = ["Больше запасов. Мосты выдерживают на 6 км/ч больше.", "Обычный расход тепла и топлива.", "Меньше запасов. Лимиты ниже на 4 км/ч, мороз крепче."];
+pub(super) const MEMBERS: [&str; 3] = ["Механик. Берёт из депо две дополнительные запчасти.", "Кочегар. Экономит 12% угля в пути.", "Машинист. Тормозит на 20% сильнее."];
+pub(super) const LINES: [(&str, &str); 2] = [
+                ("1     ОБХОД", "Завал уже расчистили. Лимит на мосту останется прежним."),
+                ("2     ГРУЗОВАЯ ВЕТКА", "+16 угля и 2 запчасти. Впереди завал. Мост длиннее на 48 м, лимит ниже на 5 км/ч."),
+            ];
+pub(super) const MODES: [&str; 3] = ["ДО КУПОЛА", "БЕСКОНЕЧНЫЙ", "РЕЙС ДНЯ"];
+pub(super) const LEVELS: [&str; 3] = ["ЛЁГКИЙ", "ОБЫЧНЫЙ", "ТЯЖЁЛЫЙ"];
+pub(super) const LOCOS: [&str; 5] = ["СЕВЕР", "БАСТИОН", "СТРИЖ", "БОРЕЙ", "КЕДР"];
+pub(super) const PAINT: [&str; 3] = ["ЗАВОДСКАЯ", "СИГНАЛ", "ИНЕЙ"];
+pub(super) const PREVIEW: Rect = Rect { x: 30.0, y: 466.0, w: 480.0, h: 144.0 };
 
-fn workshop_row(i: usize) -> Rect {
+pub(super) fn workshop_row(i: usize) -> Rect {
     Rect::new(30.0, 211.0 + i as f32 * 117.0, 480.0, 103.0)
 }
-const CREW: [&str; 3] = ["МАРА", "ЛЕВ", "АСЯ"];
+pub(super) const CREW: [&str; 3] = ["МАРА", "ЛЕВ", "АСЯ"];
 
-fn row(y: f32) -> Rect { Rect::new(30.0, y, 480.0, 58.0) }
-fn option(y: f32, i: usize, n: usize) -> Rect {
+pub(super) fn row(y: f32) -> Rect { Rect::new(30.0, y, 480.0, 58.0) }
+pub(super) fn option(y: f32, i: usize, n: usize) -> Rect {
     let w = 486.0 / n as f32;
     Rect::new(30.0 + i as f32 * w, y, w - 6.0, 54.0)
 }
@@ -120,6 +131,10 @@ pub(super) fn interact(g: &mut Game, input: &InputFrame, cues: &mut Vec<Cue>) {
                 g.book.persist_preferences();
                 return;
             }
+            if let Some(i) = picked(input, 793.0, 2) {
+                i18n::set(i == 0);
+                g.toast = None; // прошлое уведомление могло быть собрано на другом языке
+            }
             if let Some(i) = picked(input, 116.0, 4) {
                 if i == 0 {
                     g.book.preferences.auto = true;
@@ -161,9 +176,9 @@ pub(super) fn interact(g: &mut Game, input: &InputFrame, cues: &mut Vec<Cue>) {
     }
 }
 
-fn depart() -> Rect { Rect::new(192.0, 860.0, 318.0, 54.0) }
-fn history_row(i: usize) -> Rect { Rect::new(30.0, 181.0 + i as f32 * 54.0, 480.0, 49.0) }
-fn fork_option(i: usize) -> Rect { Rect::new(46.0, 392.0 + i as f32 * 139.0, 448.0, 124.0) }
+pub(super) fn depart() -> Rect { Rect::new(192.0, 860.0, 318.0, 54.0) }
+pub(super) fn history_row(i: usize) -> Rect { Rect::new(30.0, 181.0 + i as f32 * 54.0, 480.0, 49.0) }
+pub(super) fn fork_option(i: usize) -> Rect { Rect::new(46.0, 392.0 + i as f32 * 139.0, 448.0, 124.0) }
 
 pub(super) fn draw(g: &Game, f: &Fonts, input: &InputFrame, layout: &Layout) {
     let bg = rgb(0x080F16);
@@ -178,7 +193,7 @@ pub(super) fn draw(g: &Game, f: &Fonts, input: &InputFrame, layout: &Layout) {
             text(f, "СТРЕЛОЧНЫЙ ПОСТ", 46.0, 220.0, Face::Bold, 15.0, C_WARM);
             text(f, "ВЫБЕРИ ПУТЬ", 46.0, 262.0, Face::Head, 34.0, C_SNOW);
             let dest = STATION_NAMES[g.run.next_station.min(4)];
-            text(f, &format!("Следующая станция — «{}»", dest), 46.0, 295.0, Face::Body, 16.0, MUTED);
+            text(f, &crate::i18n::loc!("Следующая станция — «{}»", "Next stop — {}", tr(dest)), 46.0, 295.0, Face::Body, 16.0, MUTED);
             // Схема соединения путей.
             for (dir, col) in [(-1.0, C_FROST), (1.0, C_WARM)] {
                 let y = 344.0 + dir * 17.0;
@@ -187,10 +202,7 @@ pub(super) fn draw(g: &Game, f: &Fonts, input: &InputFrame, layout: &Layout) {
                 draw_line(401.0, y, 450.0, 344.0, 2.5, col);
                 draw_circle(270.0, y, 5.0, col);
             }
-            for (i, (name, desc)) in [
-                ("1     ОБХОД", "Завал уже расчистили. Лимит на мосту останется прежним."),
-                ("2     ГРУЗОВАЯ ВЕТКА", "+16 угля и 2 запчасти. Впереди завал. Мост длиннее на 48 м, лимит ниже на 5 км/ч."),
-            ].iter().enumerate() {
+            for (i, (name, desc)) in LINES.iter().enumerate() {
                 let r = fork_option(i);
                 let col = if i == 0 { C_FROST } else { C_WARM };
                 panel(r.x,r.y,r.w,r.h, if input.hover_in(r) { rgb(0x243844) } else { rgb(0x12212C) }, C_FROST, col);
@@ -209,7 +221,7 @@ pub(super) fn draw(g: &Game, f: &Fonts, input: &InputFrame, layout: &Layout) {
     } else { layout.cover(bg); }
     text(f,title,30.0,58.0,Face::Head,32.0,C_SNOW);
     let route = match g.book.page {
-        Page::Workshop => format!("ЗАПЧАСТИ    {:.0}", g.run.parts),
+        Page::Workshop => crate::i18n::loc!("ЗАПЧАСТИ    {:.0}", "PARTS    {:.0}", g.run.parts),
         Page::Depot if p.daily => "СМЕНА В 00:00 UTC".into(),
         Page::Depot if g.book.retry_seed.is_some() => format!("№ {}", g.book.retry_seed.unwrap()),
         _ => "FROSTLINE 09".into(),
@@ -222,7 +234,7 @@ pub(super) fn draw(g: &Game, f: &Fonts, input: &InputFrame, layout: &Layout) {
             let r = &g.run;
             heading("РЕМОНТ НА СТАНЦИИ", 110.0);
             detail("1 запчасть за узел. Ремонт даёт до 30 корпуса.", 144.0);
-            text(f, &format!("Корпус    {:.0} / {:.0}", r.hull, r.max_hull()), 30.0, 184.0, Face::Bold, 18.0, C_FROST);
+            text(f, &crate::i18n::loc!("Корпус    {:.0} / {:.0}", "Hull    {:.0} / {:.0}", r.hull, r.max_hull()), 30.0, 184.0, Face::Bold, 18.0, C_FROST);
             for (i, part) in Fault::ALL.into_iter().enumerate() {
                 let rect = workshop_row(i);
                 let damaged = r.broken(part);
@@ -241,10 +253,10 @@ pub(super) fn draw(g: &Game, f: &Fonts, input: &InputFrame, layout: &Layout) {
         Page::Depot => {
             heading("МАРШРУТ",92.0);
             tabs(f,input,103.0,&MODES,if p.daily { 2 } else { p.endless as usize });
-            detail(if p.daily { "Один путь для всех. Меняется каждый день в 00:00 UTC." } else if p.endless { "Каждые 5 км меняется путь и крепчает мороз." } else { "5 км до Купола. Четыре станции и две развилки." },181.0);
+            detail(if p.daily { "Один путь для всех. Меняется каждый день в 00:00 UTC." } else if p.endless { "Каждые 20 км меняется путь и крепчает мороз." } else { "20 км до Купола. Четыре станции и две развилки." },181.0);
             heading("СЛОЖНОСТЬ",223.0);
             tabs(f,input,234.0,&LEVELS,p.difficulty as usize);
-            detail(["Больше запасов. Мосты выдерживают на 6 км/ч больше.", "Обычный расход тепла и топлива.", "Меньше запасов. Лимиты ниже на 4 км/ч, мороз крепче."][p.difficulty as usize],312.0);
+            detail(DIFFICULTY[p.difficulty as usize],312.0);
             heading("ЛОКОМОТИВ",354.0);
             tabs(f,input,365.0,&LOCOS,p.loco as usize);
             for i in 3..LOCOS.len() {
@@ -256,17 +268,13 @@ pub(super) fn draw(g: &Game, f: &Fonts, input: &InputFrame, layout: &Layout) {
                     fill(x-6.0,r.y+43.0,12.0,7.0,MUTED);
                 }
             }
-            let specs = ["Универсальный тепловоз. Прочность 100.",
-                "Бронепоезд. Прочность 130, тяга ниже на 9%.",
-                "Тяга выше на 18%, расход угля выше на 12%.",
-                "Теплопотери ниже на 18%. Прочность 90.",
-                "Давление +14%, расход угля +9%. Прочность 115."];
-            detail(g.book.depot_hint.unwrap_or(specs[p.loco as usize]), 447.0);
+
+            detail(g.book.depot_hint.unwrap_or(SPECS[p.loco as usize]), 447.0);
             fill(30.0, 473.0, 270.0, 33.0, rgba(0x070D15, 0.92));
-            text(f, &format!("ОКРАСКА    {}    ›", PAINT[p.paint as usize]), 43.0, 495.0, Face::Bold, 16.0, C_FROST);
+            text(f, &crate::i18n::loc!("ОКРАСКА    {}    ›", "LIVERY    {}    ›", tr(PAINT[p.paint as usize])), 43.0, 495.0, Face::Bold, 16.0, C_FROST);
             heading("НАПАРНИК",639.0);
             tabs(f,input,650.0,&CREW,p.crew as usize);
-            detail(["Механик. Берёт из депо две дополнительные запчасти.", "Кочегар. Экономит 12% угля в пути.", "Машинист. Тормозит на 20% сильнее."][p.crew as usize],730.0);
+            detail(MEMBERS[p.crew as usize],730.0);
             action(f,input,row(750.0), if p.tutorial { "ОБУЧЕНИЕ   /   ВКЛ" } else { "ОБУЧЕНИЕ   /   ВЫКЛ" },false);
             if g.book.saved.is_some() {
                 text_center(f,"Отправление заменит сохранённый рейс",270.0,840.0,Face::Bold,15.0,C_WARM);
@@ -278,7 +286,7 @@ pub(super) fn draw(g: &Game, f: &Fonts, input: &InputFrame, layout: &Layout) {
             heading("ГРАФИКА",102.0);
             let idx = if p.auto { 0 } else { PRESETS.iter().position(|&m|m==g.gfx).unwrap_or(0)+1 };
             tabs(f,input,116.0,&["АВТО","ECO","MED","ULTRA"],idx);
-            detail(&format!("{}   /   {}",g.gfx.label(),g.gfx.desc()),201.0);
+            detail(&format!("{}   /   {}",g.gfx.label(),tr(g.gfx.desc())),201.0);
             heading("ЗВУК",274.0);
             action(f,input,row(292.0),if g.sound_on {"ЗВУК   /   ВКЛ"} else {"ЗВУК   /   ВЫКЛ"},false);
             level_bar(f,"Музыка",360.0,p.music);
@@ -304,12 +312,13 @@ pub(super) fn draw(g: &Game, f: &Fonts, input: &InputFrame, layout: &Layout) {
             };
             #[cfg(not(target_arch = "wasm32"))]
             let hint = "Настройки, текущий рейс и журнал хранятся на этом компьютере.";
-            draw_wrapped(f, hint, 30.0, 739.0, Face::Body, 16.0, C_SNOW, 470.0, 22.0);
+            draw_wrapped(f, hint, 30.0, 715.0, Face::Body, 15.0, C_SNOW, 470.0, 19.0);
+            tabs(f,input,793.0,&["Русский","English"],usize::from(!i18n::ru()));
             action(f,input,row(870.0),"ГОТОВО",true);
         }
         Page::History => {
             let log = &g.book.log;
-            text(f,&format!("Рейсы   {}       Победы   {}       Путь   {:.1} км",log.count,g.wins,log.meters as f64 /1000.0),
+            text(f,&crate::i18n::loc!("Рейсы   {}       Победы   {}       Путь   {:.1} км", "Runs   {}       Wins   {}       Distance   {:.1} km",log.count,g.wins,log.meters as f64 /1000.0),
                 30.0,102.0,Face::Bold,17.0,C_SNOW);
             heading("ПОСЛЕДНИЕ РЕЙСЫ",148.0);
             detail("Нажми на запись, чтобы повторить маршрут.",171.0);
@@ -318,9 +327,9 @@ pub(super) fn draw(g: &Game, f: &Fonts, input: &InputFrame, layout: &Layout) {
                 let r = history_row(i);
                 fill(r.x,r.y,r.w,r.h,if input.hover_in(r){rgb(0x213544)} else {rgb(0x13202A)});
                 text(f,&e.label,43.0,r.y+31.0,Face::Head,17.0,C_SNOW);
-                text_right(f,&format!("{} м    {}",e.distance,fmt_time(e.time as f32)),496.0,r.y+30.0,Face::Bold,15.0,C_FROST);
+                text_right(f,&format!("{}    {}",distance(e.distance as f32),fmt_time(e.time as f32)),496.0,r.y+30.0,Face::Bold,15.0,C_FROST);
             }
-            heading(&format!("ДОСТИЖЕНИЯ    {} / {}",log.badges.count_ones(),BADGES.len()),487.0);
+            heading(&crate::i18n::loc!("ДОСТИЖЕНИЯ    {} / {}", "ACHIEVEMENTS    {} / {}",log.badges.count_ones(),BADGES.len()),487.0);
             for (i,(title,desc)) in BADGES.iter().enumerate() {
                 let y = 520.0 + i as f32 * 43.0;
                 let got = log.badges & (1<<i) != 0;
@@ -342,13 +351,14 @@ pub(super) fn lesson(g:&Game, f:&Fonts, layout:&Layout) -> bool {
         1 => ("01    РАЗГОН", "Удерживай «Тягу» до 20 км/ч.",Some(layout.boost)),
         2 => ("02    ТОРМОЖЕНИЕ","Теперь зажми «Тормоз». Снизь скорость до 12 км/ч.",Some(layout.brake)),
         3 => ("03    СВОБОДНЫЙ ХОД","Набери скорость. Отпускай тягу, чтобы котёл восстановил давление.",None),
-        4 if r.pos > 850.0 && r.next_station == 0 => ("04    ПЕРРОН","Остановись в зоне станции с 910 до 1055 м. Получишь припасы.",Some(layout.brake)),
+        4 if r.pos > 3650.0 && r.next_station == 0 => ("04    ПЕРРОН","Остановись в зоне станции с 3910 до 4055 м. Получишь припасы.",Some(layout.brake)),
         _ => return false,
     };
-    let y = HUD_H + 12.0 - layout.extra;
-    fill(22.0,y,496.0,84.0,rgba(0x080F16,0.94));
-    text(f,title,40.0,y+25.0,Face::Bold,15.0,C_WARM);
-    draw_wrapped(f,detail,40.0,y+49.0,Face::Body,16.0,C_SNOW,456.0,20.0);
+    let x = (layout.wide.max(LOGICAL_W) - LOGICAL_W) * 0.5;
+    let y = if layout.wide > 0.0 {116.0} else { HUD_H + 12.0 - layout.extra };
+    fill(x+22.0,y,496.0,84.0,rgba(0x080F16,0.94));
+    text(f,title,x+40.0,y+25.0,Face::Bold,15.0,C_WARM);
+    draw_wrapped(f,detail,x+40.0,y+49.0,Face::Body,16.0,C_SNOW,456.0,20.0);
     if let Some(r)=highlight {
         draw_rectangle_lines(r.x,r.y,r.w,r.h,4.0,with_a(C_WARM,0.75+0.2*(g.time*4.0).sin()));
     }

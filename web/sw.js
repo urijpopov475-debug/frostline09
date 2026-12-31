@@ -1,8 +1,8 @@
 // FROSTLINE 09: LAST EXPRESS — service worker для установки на домашний экран и офлайн-запуска.
-// Стратегия network-first: онлайн всегда свежая сборка, офлайн — ответ из кэша.
+// Кэшируем страницу и Wasm одним набором. Обновление вступает в силу после закрытия предыдущей версии.
 "use strict";
 
-const CACHE = "frostline09-v5";
+const CACHE = "frostline09-1.2.0";
 const CORE = [
   "./",
   "./index.html",
@@ -20,7 +20,7 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE).then((cache) =>
       cache.addAll(CORE.map((url) => new Request(url, { cache: "reload" })))
-    ).then(() => self.skipWaiting())
+    )
   );
 });
 
@@ -39,24 +39,14 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  event.respondWith(
-    fetch(req)
-      .then((res) => {
-        if (res && res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE).then((cache) => cache.put(req, copy)).catch(() => {});
-        }
-        return res;
-      })
-      .catch(() =>
-        caches.match(req, { ignoreSearch: true }).then((hit) => {
-          if (hit) return hit;
-          // Навигация на start_url в офлайне всегда отдаёт оболочку.
-          if (req.mode === "navigate") {
-            return caches.match("./index.html").then((shell) => shell || Response.error());
-          }
-          return Response.error();
-        })
-      )
-  );
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE);
+    const hit = await cache.match(req, { ignoreSearch: true });
+    if (hit) return hit;
+    if (req.mode === "navigate") {
+      const shell = await cache.match("./index.html");
+      if (shell) return shell;
+    }
+    return fetch(req);
+  })());
 });

@@ -109,7 +109,7 @@ impl Book {
         Self {
             preferences,
             log,
-            saved: load::<Run>(SAVE).filter(Run::valid),
+            saved: load::<Run>(SAVE).filter(Run::valid).map(Run::migrate),
             ..Self::default()
         }
     }
@@ -148,7 +148,7 @@ pub fn daily_seed(day: u32) -> u32 {
 
 impl Run {
     fn valid(&self) -> bool {
-        self.loco < 5 && self.paint < 3 && self.crew < 3 && self.difficulty < 3 && self.lesson <= 4
+        self.route_version <= 2 && self.loco < 5 && self.paint < 3 && self.crew < 3 && self.difficulty < 3 && self.lesson <= 4
             && self.leg_stations as usize <= self.next_station && self.next_station <= 4 && self.docked_at.is_none_or(|i| i < 4 && i + 1 == self.next_station)
             && self.active_event.is_none_or(|i| self.plan.contains(&i))
             && matches!(self.plan.len(), 10 | 15) && self.plan.iter().all(|&i| i < EVENTS.len())
@@ -170,28 +170,82 @@ impl Run {
     fn generate_leg(&mut self) {
         let seed = self.leg_seed();
         self.plan = events::leg_plan(seed);
-        self.hazards = build_hazards();
+        self.route_hazards();
         self.branches = [0; 2];
         self.fired_events.clear();
         self.next_station = 0;
         self.leg_stations = 0;
         self.pos = 0.0;
+        self.remainder = 0.0;
+    }
+
+    fn route_hazards(&mut self) {
+        let seed = self.leg_seed();
+        self.hazards = build_hazards();
         // Сдвиги ограничены, чтобы сохранить дистанцию торможения до перрона.
         let mut n = seed;
         for h in &mut self.hazards {
             n = n.wrapping_mul(1664525).wrapping_add(1013904223);
-            let offset = (n >> 16) % 81;
-            h.pos += offset as f32 - 40.0;
+            let offset = (n >> 16) % 141;
+            h.pos += offset as f32 - 70.0;
             if h.kind == HazardKind::Bridge {
+                if h.pos > 16000.0 && seed % 5 == 1 { h.limit = 35.0; }
                 h.limit += [6.0, 0.0, -4.0][self.difficulty as usize];
                 h.limit -= self.laps.min(5) as f32;
             }
         }
     }
 
+    // Размер старого участка — 5 км. Не выдаём повторно награды за
+    // станции и ветки. Учитываем незавершённую расчистку и окно события.
+    fn migrate(mut self) -> Self {
+        if self.route_version == 2 { return self; }
+        self.route_version = 2;
+        let old = std::mem::take(&mut self.hazards);
+        let old_pos = self.pos;
+        let station = STATION_POS[self.next_station];
+        let delta = old_pos - station * 0.25;
+        self.pos = if (-ZONE_BEFORE..=ZONE_AFTER).contains(&delta) {
+            (station + delta).min(TRACK_END)
+        } else { (old_pos * 4.0).min(TRACK_END) };
+        if let Some(i) = self.docked_at { self.pos = STATION_POS[i]; }
+        let clearing = self.clearing.is_some();
+        self.route_hazards();
+        for i in 0..2 {
+            if self.branches[i] != 0 { self.apply_branch(i, self.branches[i] == 2); }
+        }
+        for (prev, h) in old.iter().zip(&mut self.hazards) {
+            if clearing && h.kind == HazardKind::IceDrift && prev.state == HazardState::Active
+                && (prev.pos - 1.0..=prev.pos + prev.len).contains(&old_pos) {
+                self.pos = h.pos;
+            } else if prev.state != HazardState::Active {
+                h.state = prev.state;
+            } else if h.pos + h.len < self.pos || prev.pos + prev.len < old_pos {
+                h.state = HazardState::Cleared;
+            }
+        }
+        self
+    }
+
+    fn apply_branch(&mut self, i: usize, freight: bool) {
+        let start = 4000.0 + i as f32 * 8000.0;
+        // Грузовая ветка ведёт через более длинный мост. На обходе нет завала.
+        for h in &mut self.hazards {
+            if h.pos < start || h.pos >= start + 4000.0 { continue; }
+            match (freight, h.kind) {
+                (false, HazardKind::IceDrift) => h.state = HazardState::Cleared,
+                (true, HazardKind::Bridge) => {
+                    h.limit -= 5.0;
+                    h.len += 48.0;
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub fn fork(&self) -> Option<usize> {
         if self.seed == 0 || self.active_event.is_some() || self.clearing.is_some() { return None; }
-        [1100.0, 3100.0].iter().enumerate()
+        [4400.0, 12400.0].iter().enumerate()
             .position(|(i, &m)| self.pos >= m && self.branches[i] == 0)
     }
 
@@ -267,26 +321,14 @@ impl Game {
         self.wind_seed = r.leg_seed();
         self.track = Track::from_seed(self.wind_seed);
         let stage = r.laps + 1;
-        self.toast(format!("ЭТАП {}", stage), "Запасы пополнены. На новом участке холоднее.", Tone::Brass);
+        self.toast(crate::i18n::loc!("ЭТАП {}", "LEG {}", stage), "Запасы пополнены. На новом участке холоднее.", Tone::Brass);
     }
 
     pub fn take_branch(&mut self, freight: bool) {
         let Some(i) = self.run.fork() else { return };
         let r = &mut self.run;
         r.branches[i] = if freight { 2 } else { 1 };
-        let start = 1000.0 + i as f32 * 2000.0;
-        // Грузовая ветка ведёт через более длинный мост. На обходе нет завала.
-        for h in &mut r.hazards {
-            if h.pos < start || h.pos >= start + 1000.0 { continue; }
-            match (freight, h.kind) {
-                (false, HazardKind::IceDrift) => h.state = HazardState::Cleared,
-                (true, HazardKind::Bridge) => {
-                    h.limit -= 5.0;
-                    h.len += 48.0;
-                }
-                _ => {}
-            }
-        }
+        r.apply_branch(i, freight);
         if freight {
             r.coal = (r.coal + 16.0).min(COAL_MAX);
             r.parts = (r.parts + 2.0).min(PARTS_MAX);
@@ -306,8 +348,8 @@ impl Game {
         match r.lesson {
             1 if r.speed >= 20.0 => r.lesson = 2,
             2 if (input.brake_key || self.pedal_brake) && r.speed < 12.0 => r.lesson = 3,
-            2 if r.pos > 160.0 => r.lesson = 3,
-            3 if r.pos >= 210.0 => r.lesson = 4,
+            2 if r.pos > 190.0 => r.lesson = 3,
+            3 if r.pos >= 360.0 => r.lesson = 4,
             4 if r.next_station > 0 => r.lesson = 0,
             _ => {}
         }
@@ -408,6 +450,32 @@ mod tests {
     }
 
     #[test]
+    fn version_11_migrates_once_without_replaying_rewards() {
+        let mut g = trip();
+        g.run.next_station = 1;
+        g.run.branches = [2,0];
+        g.run.pos = 1550.0;
+        g.run.hazards[0].state = HazardState::Cleared;
+        g.run.hazards[1].state = HazardState::Crashed;
+        let mut data = serde_json::to_value(&g.run).unwrap();
+        for field in ["route_version","emergency","cruise"] {
+            data.as_object_mut().unwrap().remove(field);
+        }
+        let old: Run = serde_json::from_value(data).unwrap();
+        assert!(old.valid());
+        let mut at_station = old.clone();
+        at_station.pos = 2020.0;
+        assert_eq!(at_station.migrate().pos,8020.0);
+        let updated = old.migrate().migrate();
+        assert!(updated.valid());
+        assert_eq!(updated.pos,6200.0);
+        assert_eq!(updated.coal,g.run.coal);
+        assert_eq!(updated.hazards[1].state,HazardState::Crashed);
+        assert_eq!(updated.hazards[3].len,303.0);
+        assert_eq!(updated.plan,g.run.plan);
+    }
+
+    #[test]
     fn event_and_platform_resume_once() {
         let mut g = trip();
         let first = g.run.plan[0];
@@ -418,7 +486,7 @@ mod tests {
         assert!((0..EVENTS[first].choices.len()).any(|i| g.apply_event_choice(i)));
         restore(&mut g);
         assert!(events::poll(&mut g.run).is_none());
-        g.run.pos = 1000.0;
+        g.run.pos = 4000.0;
         g.run.fired_events = g.run.plan.iter().map(|&i| EVENTS[i].id).collect();
         g.update(0.016, &InputFrame::default());
         restore(&mut g);
@@ -431,7 +499,7 @@ mod tests {
     fn branch_survives_reload_and_resets_next_leg() {
         let mut g = trip();
         g.run.endless = true;
-        g.run.pos = 1100.0;
+        g.run.pos = 4400.0;
         g.run.next_station = 1;
         restore(&mut g);
         assert!(g.book.page == Page::Fork);

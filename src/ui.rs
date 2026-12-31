@@ -5,6 +5,8 @@
 use macroquad::prelude::*;
 use crate::voyage::Page;
 mod pages;
+mod wide;
+use crate::i18n::{self, tr, distance};
 
 use crate::audio::Cue;
 use crate::events::{self, EVENTS};
@@ -89,12 +91,12 @@ fn raster_size(face: Face, size: f32) -> u16 {
 
 fn text_w(fonts: &Fonts, s: &str, face: Face, size: f32) -> f32 {
     let raster = raster_size(face, size);
-    measure_text(s, Some(font_of(fonts, face)), raster, size / raster as f32).width
+    measure_text(&tr(s), Some(font_of(fonts, face)), raster, size / raster as f32).width
 }
 
 fn text(fonts: &Fonts, s: &str, x: f32, y: f32, face: Face, size: f32, color: Color) {
     draw_text_ex(
-        s,
+        &tr(s),
         x,
         y,
         TextParams {
@@ -126,6 +128,7 @@ fn text_center_rect(
     size: f32,
     color: Color,
 ) {
+    let size = size.min(size * (r.w - 10.0) / text_w(fonts, s, face, size).max(1.0));
     let w = text_w(fonts, s, face, size);
     let y = r.y + r.h * 0.5 + size * 0.36;
     text(fonts, s, r.x + (r.w - w) * 0.5, y, face, size, color);
@@ -134,6 +137,7 @@ fn text_center_rect(
 /// Разбивка текста по словам под заданную ширину.
 pub fn wrap_text(fonts: &Fonts, s: &str, face: Face, size: f32, max_w: f32) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
+    let s = tr(s);
     for paragraph in s.split('\n') {
         let mut cur = String::new();
         for word in paragraph.split_whitespace() {
@@ -279,6 +283,10 @@ fn button(
 const PRESETS: [GfxMode; 3] = [GfxMode::Eco, GfxMode::Med, GfxMode::Ultra];
 
 pub struct Layout {
+    pub wide: f32,
+    pub loco: Rect,
+    cruise: Rect,
+    emergency: Rect,
     extra: f32,
     sound: Rect,
     gfx: Rect,
@@ -295,6 +303,10 @@ pub struct Layout {
 impl Layout {
     pub fn new(extra: f32) -> Self {
         Self {
+            wide: 0.0,
+            loco: LOCO_TAP,
+            cruise: Rect::new(12.0, 660.0 + extra, 246.0, 54.0),
+            emergency: Rect::new(268.0, 660.0 + extra, 260.0, 54.0),
             extra,
             sound: Rect::new(198.0, 6.0 - extra, 126.0, 46.0),
             gfx: Rect::new(330.0, 6.0 - extra, 134.0, 46.0),
@@ -387,6 +399,13 @@ pub fn interact(game: &mut Game, fonts: &Fonts, input: &InputFrame, cues: &mut V
         cues.push(Cue::Click);
     }
 
+    let mapped;
+    let input = if layout.wide > 0.0 && !wide::driving(game)
+        && (!input.presses.is_empty() || !input.pointers.is_empty()) {
+        mapped = wide::remap(game, fonts, input, layout);
+        &mapped
+    } else { input };
+
     if game.book.page != Page::None {
         pages::interact(game, input, cues);
         return;
@@ -457,8 +476,15 @@ pub fn interact(game: &mut Game, fonts: &Fonts, input: &InputFrame, cues: &mut V
                 } else {
                     game.pedal_boost = input.down_in(layout.boost);
                     game.pedal_brake = input.down_in(layout.brake);
+                    if input.emergency_key || input.press_in(layout.emergency) {
+                        game.run.emergency_stop();
+                        click(cues);
+                    } else if input.cruise_key || input.press_in(layout.cruise) {
+                        game.run.toggle_cruise();
+                        click(cues);
+                    }
                     // Тап по локомотиву — гудок.
-                    if input.press_in(LOCO_TAP)
+                    if input.press_in(layout.loco)
                         && !input.press_in(layout.boost)
                         && !input.press_in(layout.brake)
                     {
@@ -540,6 +566,24 @@ pub fn interact(game: &mut Game, fonts: &Fonts, input: &InputFrame, cues: &mut V
 // ---------------------------------------------------------------------------
 
 pub fn draw(game: &Game, fonts: &Fonts, input: &InputFrame, layout: &Layout) {
+    // The landscape extends past the panel on 4:3 portrait displays.
+    let margin = (screen_width() * LOGICAL_H / screen_height().max(1.0) - LOGICAL_W) * 0.5;
+    if layout.wide == 0.0 && margin > 0.1 {
+        let (top,bottom) = match (game.book.page,game.screen) {
+            (Page::Depot,_) => (467.0,610.0),
+            (Page::None,Screen::Menu) => (142.0,654.0),
+            (Page::None,Screen::Driving|Screen::Paused) => (HUD_H,652.0),
+            _ => (LOGICAL_H,LOGICAL_H),
+        };
+        for x in [-margin,LOGICAL_W] {
+            fill(x,0.0,margin,top,rgb(0x070C12));
+            fill(x,bottom,margin,LOGICAL_H-bottom,rgb(0x070C12));
+        }
+    }
+    if layout.wide > 0.0 {
+        wide::draw(game, fonts, input, layout);
+        return;
+    }
     if game.book.page != Page::None {
         pages::draw(game, fonts, input, layout);
         return;
@@ -596,9 +640,9 @@ fn draw_toast(game: &Game, fonts: &Fonts, layout: &Layout) {
         return;
     }
     let accent = tone_color(t.tone);
-    let top = if game.screen == Screen::Menu { 166.0 } else { HUD_H };
+    let top = if layout.wide > 0.0 { 104.0 } else if game.screen == Screen::Menu { 166.0 } else { HUD_H };
     let lines = wrap_text(fonts, &t.sub, Face::Body, 16.0, 428.0);
-    let r = Rect::new(38.0, top + 12.0 - layout.extra, 464.0, 42.0 + 19.0 * lines.len() as f32);
+    let r = Rect::new((layout.wide.max(540.0)-464.0)*0.5, top + 12.0 - layout.extra, 464.0, 42.0 + 19.0 * lines.len() as f32);
     fill(r.x, r.y, r.w, r.h, rgba(0x081018, 0.94 * a));
     fill(r.x, r.y, 3.0, r.h, with_a(accent, a));
     let size = (16.0 * 428.0 / text_w(fonts,&t.title,Face::Bold,16.0)).min(16.0);
@@ -898,7 +942,7 @@ fn draw_menu(game: &Game, fonts: &Fonts, input: &InputFrame, layout: &Layout) {
     fill(0.0, 654.0 + pad, LOGICAL_W, 306.0, bg);
     let saved = game.book.saved.as_ref();
     let (title, detail) = if let Some(run) = saved {
-        ("ПРОДОЛЖИТЬ", format!("{}   /   {:.0} м", SECTOR_NAMES[run.sector()], run.distance()))
+        ("ПРОДОЛЖИТЬ", format!("{}   /   {}", tr(SECTOR_NAMES[run.sector()]), distance(run.distance())))
     } else {
         ("НОВЫЙ РЕЙС", "Выбрать локомотив и напарника".into())
     };
@@ -915,27 +959,72 @@ fn draw_menu(game: &Game, fonts: &Fonts, input: &InputFrame, layout: &Layout) {
         text_center(fonts, "Нет доступа к хранилищу. Прогресс только в памяти.",270.0,930.0+pad,Face::Bold,14.0,C_ALARM);
         return;
     }
-    let best = if game.best_m < 1.0 { "—".to_string() } else { format!("{:.0} М", game.best_m) };
-    text(fonts, &format!("РЕКОРД  {}", best), 26.0, 930.0 + pad, Face::Bold, 15.0, MUTED);
-    text_right(fonts, &format!("ПОБЕДЫ  {}", game.wins), 514.0, 930.0 + pad, Face::Bold, 15.0, MUTED);
+    let best = if game.best_m < 1.0 { "—".to_string() } else { distance(game.best_m) };
+    text(fonts, &crate::i18n::loc!("РЕКОРД  {}", "BEST  {}", best), 26.0, 930.0 + pad, Face::Bold, 15.0, MUTED);
+    text_right(fonts, &crate::i18n::loc!("ПОБЕДЫ  {}", "WINS  {}", game.wins), 514.0, 930.0 + pad, Face::Bold, 15.0, MUTED);
 }
 
 // ---------------------------------------------------------------------------
 // Справка «Как играть»
 // ---------------------------------------------------------------------------
 
+const HELP: [(&str, &str); 6] = [
+    ("УПРАВЛЕНИЕ", "Удерживай тягу для разгона. Круиз держит текущую скорость, до 30 км/ч задаёт 85. Педаль отменяет круиз. Экстренный тормоз действует до остановки. Нажми на поезд для гудка."),
+    ("КОТЁЛ И ЭКИПАЖ", "Отпусти тягу, чтобы восстановить давление и сберечь уголь. Тепло ниже 20 снижает мораль. При нулевой морали или разрушении корпуса рейс закончится."),
+    ("ЗАВАЛЫ И МОСТЫ", "Перед завалом снизь скорость до 35 км/ч для расчистки. От 40 км/ч таран повредит состав. На мосту держи лимит до схода хвоста. Перегрузка может обрушить пролёт."),
+    ("ЧЕТЫРЕ СТАНЦИИ", "Перроны каждые 4 км. Остановись от 90 м до станции до 55 м за ней. Получишь уголь и запчасти. В мастерской выбери узел для ремонта. Пропуск станции стоит 6 морали."),
+    ("ПОСЛЕДНИЙ КУПОЛ", "На последних 90 м держи не больше 40 км/ч. После 20 км бесконечный рейс продолжается на новом участке."),
+    ("КЛАВИАТУРА", "W / D — тяга     S / A — тормоз     C — круиз     Пробел — экстренный тормоз     P — пауза     G — графика     M — звук"),
+];
+
+fn route_text(r: &crate::state::Run) -> String {
+    if r.endless { format!("{} {}   {}", tr("ЭТАП"), r.laps + 1, distance(r.distance())) }
+    else { format!("{} / 20 {}", distance(r.pos), tr("км")) }
+}
+
+fn eta(r: &crate::state::Run) -> String {
+    if r.speed < 5.0 { return String::new(); }
+    let speed = r.cruise.unwrap_or(r.speed);
+    format!("≈ {}", fmt_time(3.6 * r.distance_to_target() / speed.max(1.0)))
+}
+
+fn next_sign(game: &Game) -> (String, Color) {
+    let r = &game.run;
+    let (name, dist, limit) = match game.ahead_info() {
+        AheadInfo::OnBridge { limit, remaining, .. } => ("МОСТ", remaining, limit),
+        AheadInfo::Ice { dist } => ("ЗАВАЛ", dist, 35.0),
+        AheadInfo::Bridge { dist, limit } => ("МОСТ", dist, limit),
+        AheadInfo::Station { dist, .. } => ("ПЕРРОН", dist, 0.0),
+        AheadInfo::Dome { dist } => ("КУПОЛ", dist, 40.0),
+        _ => return ("—".into(), MUTED),
+    };
+    let advice = if limit > 0.0 {
+        format!("{limit:.0} {}",tr("КМ/Ч"))
+    } else if dist > 450.0 { format!("85 {}",tr("КМ/Ч")) }
+        else { tr("СТОП").into_owned() };
+    (format!("{} {} · {}", tr(name), distance(dist), advice),
+        if dist < 220.0 && r.speed > limit { C_WARM } else { C_FROST })
+}
+
+fn auxiliaries(game: &Game, f: &Fonts, input: &InputFrame, layout: &Layout) {
+    let cruise = if let Some(speed) = game.run.cruise {
+        format!("{}  {:.0}", tr("КРУИЗ"), speed)
+    } else { tr("КРУИЗ").into_owned() };
+    for (r, label, active, col) in [
+        (layout.cruise, cruise.as_str(), game.run.cruise.is_some(), C_FROST),
+        (layout.emergency, "ЭКСТР. ТОРМОЗ", game.run.emergency, C_ALARM),
+    ] {
+        let bg = if active { col } else if input.hover_in(r) { rgb(0x20323D) } else { rgb(0x101B24) };
+        panel(r.x, r.y, r.w, r.h, bg, with_a(col, 0.32), col);
+        text_center_rect(f, label, r, Face::Head, 19.0, if active { BLACK } else { col });
+    }
+}
+
 fn draw_help(fonts: &Fonts, input: &InputFrame, _from: Screen) {
     let x = 36.0;
     text(fonts, "КАК ИГРАТЬ", x, 60.0, Face::Head, 34.0, C_SNOW);
     text_right(fonts, "FROSTLINE 09", 504.0, 58.0, Face::Head, 18.0, C_FROST);
-    let sections = [
-        ("УПРАВЛЕНИЕ", "Удерживай «Тягу» для разгона и «Тормоз» для остановки. Если нажаты обе педали, сработает тормоз. Нажми на локомотив, чтобы дать гудок."),
-        ("КОТЁЛ И ЭКИПАЖ", "На полной тяге быстрее уходит уголь и падает давление. Отпусти тягу, чтобы восстановить давление. Выше 94 клапан сбросит пар.\nЕсли тепла меньше 20, падает мораль. При нулевой морали или разрушении корпуса рейс закончится."),
-        ("ЗАВАЛЫ И МОСТЫ", "От 40 км/ч таран повредит двигатель и вагон. На меньшей скорости расчистка займёт 3 секунды.\nСбрось скорость до указанного лимита перед мостом. Авария ослабит тормоза до ремонта."),
-        ("ЧЕТЫРЕ СТАНЦИИ", "Зона остановки начинается за 90 м до станции. Остановись у перрона, чтобы получить 28 угля, 2 запчасти и 6 морали. В мастерской выбирай повреждённый узел. Ремонт за 1 запчасть также даёт до 30 корпуса. Пропуск станции стоит 6 морали."),
-        ("ПОСЛЕДНИЙ КУПОЛ", "На отметке 4910 м скорость уже должна быть не выше 40 км/ч. Держи этот предел до финиша на 5000 м."),
-        ("КЛАВИАТУРА", "W / D — тяга     S / A / пробел — тормоз     P / Esc — пауза\nG — графика     M — звук     1 / 2 / 3 — выбор в событии"),
-    ];
+    let sections = HELP;
     let mut y = 106.0;
     for (title, body) in sections {
         if title == "КЛАВИАТУРА" && crate::device().touch { continue; }
@@ -1050,9 +1139,10 @@ fn draw_hud(game: &Game, fonts: &Fonts, input: &InputFrame, layout: &Layout) {
     // Маршрут с четырьмя станциями и конечным перроном.
     let prog = (run.pos / TRACK_END).clamp(0.0, 1.0);
     let target = if run.next_station < 4 { "ДО СТАНЦИИ" } else { "ДО КУПОЛА" };
-    let route = if run.endless { format!("ЭТАП {}    {:.0} М",run.laps+1,run.distance()) } else { format!("{:.0} / 5000 М",run.pos) };
+    let route = route_text(run);
     text(fonts, &route, 14.0, y + 142.0, Face::Bold, 14.0, C_SNOW);
-    text_right(fonts, &format!("{}  {:.0} М", target, run.distance_to_target()), 526.0, y + 142.0, Face::Bold, 14.0, C_WARM);
+    text_center(fonts, &eta(run), 264.0, y + 142.0, Face::Bold, 14.0, C_FROST);
+    text_right(fonts, &format!("{}  {}", tr(target), distance(run.distance_to_target())), 526.0, y + 142.0, Face::Bold, 14.0, C_WARM);
     let line_y = y + 155.0;
     pbar(18.0, line_y - 2.0, 504.0, 4.0, prog, C_FROST, rgb(0x304353));
     for (idx, &st) in STATION_POS.iter().enumerate() {
@@ -1078,7 +1168,7 @@ fn draw_hud(game: &Game, fonts: &Fonts, input: &InputFrame, layout: &Layout) {
     let width = if damaged > 0 { 230.0 } else { 350.0 };
     pbar(83.0, y + 173.0, width, 6.0, ratio, hull_col, rgb(0x263743));
     if damaged > 0 {
-        text(fonts, &format!("ОТКАЗЫ   {}", damaged), 330.0, y + 181.0, Face::Bold, 15.0, C_WARM);
+        text(fonts, &crate::i18n::loc!("ОТКАЗЫ   {}", "FAULTS   {}", damaged), 330.0, y + 181.0, Face::Bold, 15.0, C_WARM);
     }
     text_right(fonts, &format!("{:.0} / {:.0}", run.hull.max(0.0), max_hull), 526.0, y + 181.0, Face::Bold, 14.0, hull_col);
 
@@ -1153,7 +1243,7 @@ fn draw_pedal(
     }
     let dy = if active && enabled { 1.0 } else { 0.0 };
     let label_col = with_a(if active { WHITE } else { C_SNOW }, dim);
-    text(fonts, label, r.x + 20.0, r.y + 39.0 + dy, Face::Head, 28.0, label_col);
+    text(fonts, label, r.x + 20.0, r.y + 39.0 + dy, Face::Head, if label.contains("20%") { 22.0 } else { 28.0 }, label_col);
     text(fonts, sub, r.x + 21.0, r.y + 64.0 + dy, Face::Body, 16.0, with_a(MUTED, dim));
     // Чип с клавишами.
     if !crate::device().touch {
@@ -1201,6 +1291,8 @@ fn draw_controls(game: &Game, fonts: &Fonts, input: &InputFrame, layout: &Layout
     let pedals_enabled = driving && run.clearing.is_none();
 
     let pad = layout.extra;
+    fill(0.0, 652.0 + pad, LOGICAL_W, 70.0, rgb(0x070C12));
+    auxiliaries(game, fonts, input, layout);
     fill(0.0, PANEL_Y + pad, LOGICAL_W, LOGICAL_H - PANEL_Y, rgb(0x070C12));
     fill(0.0, PANEL_Y + pad, LOGICAL_W, 1.0, rgb(0x354B59));
     fill(12.0, 722.0 + pad, 246.0, 224.0, rgb(0x101B24));
@@ -1210,7 +1302,7 @@ fn draw_controls(game: &Game, fonts: &Fonts, input: &InputFrame, layout: &Layout
     let r = 71.0;
     let a0 = 2.45f32;
     let a1 = 3.0 * std::f32::consts::PI - a0;
-    let speed_max = 100.0f32;
+    let speed_max = 160.0f32;
     let v01 = (run.speed / speed_max).clamp(0.0, 1.0);
     ui_arc(cx, cy, r, 5.0, a0, a1, rgba(0x1B252D, 0.98), 40);
     // Заполненная часть дуги: мороз -> латунь к высоким скоростям.
@@ -1221,10 +1313,10 @@ fn draw_controls(game: &Game, fonts: &Fonts, input: &InputFrame, layout: &Layout
         fill(cx + (r - 3.5) * ha.cos() - 2.0, cy + (r - 3.5) * ha.sin() - 2.0, 4.0, 4.0, mixc(col, WHITE, 0.45));
     }
     // Деления и подписи.
-    for k in 0..=10 {
-        let f = k as f32 / 10.0;
+    for k in 0..=16 {
+        let f = k as f32 / 16.0;
         let a = a0 + (a1 - a0) * f;
-        let major = k % 2 == 0;
+        let major = k % 4 == 0;
         let r0 = if major { r - 10.0 } else { r - 6.5 };
         let r1 = r - 3.2;
         draw_line(cx + r0 * a.cos(), cy + r0 * a.sin(), cx + r1 * a.cos(), cy + r1 * a.sin(), if major { 1.6 } else { 1.0 }, if f <= v01 { rgba(0xDCEBF2, 0.85) } else { rgba(0x6D8593, 0.65) });
@@ -1255,9 +1347,9 @@ fn draw_controls(game: &Game, fonts: &Fonts, input: &InputFrame, layout: &Layout
     // Уклон.
     let grade = game.track.grade(run.pos);
     let (slope_txt, slope_col) = if grade > 0.006 {
-        (format!("ПОДЪЁМ +{:.1}%", grade * 100.0), C_BRASS)
+        (crate::i18n::loc!("ПОДЪЁМ +{:.1}%", "UP +{:.1}%", grade * 100.0), C_BRASS)
     } else if grade < -0.006 {
-        (format!("СПУСК -{:.1}%", -grade * 100.0), C_FROST)
+        (crate::i18n::loc!("СПУСК -{:.1}%", "DOWN -{:.1}%", -grade * 100.0), C_FROST)
     } else {
         ("РОВНО".to_string(), rgba(0xBFD2DC, 0.9))
     };
@@ -1265,47 +1357,14 @@ fn draw_controls(game: &Game, fonts: &Fonts, input: &InputFrame, layout: &Layout
     text_right(fonts, &slope_txt, 246.0, 911.0 + pad, Face::Bold, 15.0, slope_col);
 
     // Впереди.
-    let (ahead_txt, ahead_col) = match game.ahead_info() {
-        AheadInfo::OnBridge { limit, over, .. } => {
-            if run.speed > limit + 0.5 || over > 0.0 {
-                (format!("МОСТ · ЛИМИТ {:.0} КМ/Ч", limit), C_ALARM)
-            } else {
-                (format!("НА МОСТУ · ЛИМИТ {:.0}", limit), C_FROST)
-            }
-        }
-        AheadInfo::Ice { dist } => {
-            if run.speed >= crate::state::ICE_SMASH_SPEED {
-                (format!("ЗАВАЛ {:.0} М · ТАРАН", dist), C_BRASS)
-            } else if dist <= 50.0 {
-                (format!("ЗАВАЛ {:.0} М · ТОРМОЗ!", dist), C_ALARM)
-            } else {
-                (format!("ЗАВАЛ {:.0} М", dist), C_FROST)
-            }
-        }
-        AheadInfo::Bridge { dist, limit } => {
-            if run.speed > limit + 0.5 {
-                (format!("МОСТ {:.0} М · ЛИМИТ {:.0}!", dist, limit, ), C_ALARM)
-            } else {
-                (format!("МОСТ {:.0} М · ЛИМИТ {:.0}", dist, limit), C_FROST)
-            }
-        }
-        AheadInfo::Station { dist, name, .. } => (format!("{} · {:.0} М", name, dist), C_FROST),
-        AheadInfo::Dome { dist } => {
-            if dist <= crate::state::ZONE_BEFORE && run.speed > crate::state::FINAL_SAFE_SPEED {
-                (format!("КУПОЛ {:.0} М · <= 40 КМ/Ч", dist), C_ALARM)
-            } else {
-                (format!("КУПОЛ {:.0} М", dist), C_BRASS)
-            }
-        }
-        AheadInfo::Clear => ("—".to_string(), rgba(0x9FB8C4, 0.8)),
-    };
+    let (ahead_txt, ahead_col) = next_sign(game);
     let mut ahead_size = 16.0;
     while text_w(fonts, &ahead_txt, Face::Bold, ahead_size) > 222.0 && ahead_size > 10.0 {
         ahead_size -= 1.0;
     }
     text_center(fonts, &ahead_txt, cx, 934.0 + pad, Face::Bold, ahead_size, ahead_col);
 
-    let brake_down = pedals_enabled && (input.brake_key || input.down_in(layout.brake) || game.pedal_brake);
+    let brake_down = pedals_enabled && (run.emergency || input.brake_key || input.down_in(layout.brake) || game.pedal_brake);
     let boost_down = pedals_enabled && !brake_down && (input.boost_key || input.down_in(layout.boost) || game.pedal_boost);
     let boost_hover = pedals_enabled && input.hover_in(layout.boost);
     let brake_hover = pedals_enabled && input.hover_in(layout.brake);
@@ -1315,9 +1374,9 @@ fn draw_controls(game: &Game, fonts: &Fonts, input: &InputFrame, layout: &Layout
     } else if run.lesson == 1 {
         "Удерживай".to_string()
     } else {
-        format!("Уголь  {:.2} / с", run.coal_rate())
+        crate::i18n::loc!("Уголь  {:.2} / с", "Coal  {:.2} / s", run.coal_rate())
     };
-    let stopping = format!("До остановки  {:.0} м", stopping.ceil());
+    let stopping = crate::i18n::loc!("До остановки  {:.0} м", "Stop in  {:.0} m", stopping.ceil());
     draw_pedal(
         fonts,
         layout.boost,
@@ -1382,7 +1441,7 @@ fn draw_station(game: &Game, fonts: &Fonts, input: &InputFrame) {
     // Левая колонка: станция, название, прогресс.
     let left_x = info.x + 18.0;
     let left_w = 246.0;
-    let head = format!("СТАНЦИЯ {} / 4 · {}", idx + 1, SECTOR_NAMES[idx]);
+    let head = crate::i18n::loc!("СТАНЦИЯ {} / 4 · {}", "STATION {} / 4 · {}", idx + 1, tr(SECTOR_NAMES[idx]));
     let mut head_size = 12.0;
     if text_w(fonts, &head, Face::Bold, head_size) > left_w {
         head_size = 10.0;
@@ -1399,10 +1458,7 @@ fn draw_station(game: &Game, fonts: &Fonts, input: &InputFrame) {
     let sub_left = if idx == 4 {
         "ФИНАЛЬНЫЙ ПЕРРОН · КОНЕЦ МАРШРУТА".to_string()
     } else {
-        format!(
-            "ПРОЙДЕНО {:.0} М · ОСТАЛОСЬ {:.0} М",
-            run.pos.clamp(0.0, TRACK_END),
-            (TRACK_END - run.pos).max(0.0)
+        crate::i18n::loc!("ПУТЬ {} · ЕЩЁ {}", "{} DOWN · {} LEFT", distance(run.pos), distance(TRACK_END - run.pos)
         )
     };
     text(fonts, &sub_left, left_x, info.y + 76.0, Face::Bold, 11.0, MUTED);
@@ -1419,7 +1475,7 @@ fn draw_station(game: &Game, fonts: &Fonts, input: &InputFrame) {
     text_right(fonts, &format!("{:.0} / {:.0}", run.hull.max(0.0), max_hull), rx, info.y + 43.0, Face::Head, 14.0, hull_col);
     pbar(lx, info.y + 49.0, rx - lx, 6.0, hull_r, with_a(hull_col, 0.9), rgba(0x151E25, 0.96));
     let next_txt = if idx < 4 {
-        format!("«{}» · {:.0} М", STATION_NAMES[idx + 1], (STATION_POS[idx + 1] - STATION_POS[idx]).max(0.0))
+        format!("{} · {}", tr(STATION_NAMES[idx + 1]), distance(STATION_POS[idx + 1] - run.pos))
     } else {
         "ПОСЛЕДНИЙ КУПОЛ".to_string()
     };
@@ -1432,7 +1488,7 @@ fn draw_station(game: &Game, fonts: &Fonts, input: &InputFrame) {
     let broken = run.faults_count();
     let repair_block = if broken > 0 { None } else { game.repair_block() };
     let repair_sub = if broken > 0 {
-        format!("Повреждено узлов   {}", broken)
+        crate::i18n::loc!("Повреждено узлов   {}", "Damaged components   {}", broken)
     } else { repair_block
         .map(|s| s.to_string())
         .unwrap_or_else(|| "+30 корпуса за 1 запчасть".to_string()) };
@@ -1500,7 +1556,7 @@ fn draw_station(game: &Game, fonts: &Fonts, input: &InputFrame) {
         }
         text(
             fonts,
-            &format!("УР. {}/{}", level, def.max_level),
+            &crate::i18n::loc!("УР. {}/{}", "LV. {}/{}", level, def.max_level),
             pips_x + def.max_level as f32 * 17.0 + 4.0,
             row.y + 26.0,
             Face::Bold,
@@ -1514,7 +1570,7 @@ fn draw_station(game: &Game, fonts: &Fonts, input: &InputFrame) {
         text(fonts, def.effect, fx, row.y + 46.0, Face::Body, fx_size, rgba(0xC6D6DE, 0.88));
 
         // Цена.
-        let cost_txt = format!("ЦЕНА: {} ЗАПЧ. + {} УГЛЯ", def.parts as i32, def.coal as i32);
+        let cost_txt = crate::i18n::loc!("ЦЕНА: {} ЗАПЧ. + {} УГЛЯ", "COST · {} PARTS + {} COAL", def.parts as i32, def.coal as i32);
         let cost_col = if maxed {
             rgba(0x7F95A3, 0.55)
         } else if can {
@@ -1537,7 +1593,7 @@ fn draw_station(game: &Game, fonts: &Fonts, input: &InputFrame) {
         let br = station_upgrade_btn(i);
         let st = BtnStyle::new(input, br, block.is_some());
         let sub = if can {
-            Some(format!("До ур. {}", level + 1))
+            Some(crate::i18n::loc!("До ур. {}", "To level {}", level + 1))
         } else {
             None
         };
@@ -1605,7 +1661,7 @@ fn draw_event_modal(game: &Game, fonts: &Fonts, input: &InputFrame, ev_idx: usiz
     );
     text_right(
         fonts,
-        &format!("{} · {:.0} М", ev.kind.tag(), events::marker(&game.run, ev_idx)),
+        &format!("{} · {}", tr(ev.kind.tag()), distance(events::marker(&game.run, ev_idx))),
         card.x + card.w - 22.0,
         card.y + 34.0,
         Face::Bold,
@@ -1695,9 +1751,9 @@ fn draw_event_modal(game: &Game, fonts: &Fonts, input: &InputFrame, ev_idx: usiz
         if let Some(req) = ch.need {
             let req_col = if blocked { C_ALARM } else { mixc(C_FROST, WHITE, 0.1) };
             let req_txt = if blocked {
-                format!("УСЛОВИЕ: {} · НЕ ВЫПОЛНЕНО", req.label().to_uppercase())
+                crate::i18n::loc!("УСЛОВИЕ: {} · НЕ ВЫПОЛНЕНО", "{} · NOT MET", req.label().to_uppercase())
             } else {
-                format!("УСЛОВИЕ: {} · ВЫПОЛНЕНО", req.label().to_uppercase())
+                crate::i18n::loc!("УСЛОВИЕ: {} · ВЫПОЛНЕНО", "{} · MET", req.label().to_uppercase())
             };
             text(fonts, &req_txt, tx, top + 12.0, Face::Bold, 12.0, req_col);
             top += 17.0;
@@ -1744,7 +1800,7 @@ fn draw_pause(game: &Game, fonts: &Fonts, input: &InputFrame) {
     text_center(fonts, "ПАУЗА", 270.0, 262.0, Face::Head, 34.0, C_SNOW);
     text_center(
         fonts,
-        &format!("{:.0} М   /   {}", run.distance(), SECTOR_NAMES[run.sector()]),
+        &format!("{}   /   {}", distance(run.distance()), tr(SECTOR_NAMES[run.sector()])),
         270.0,
         296.0,
         Face::Bold,
@@ -1864,14 +1920,14 @@ fn draw_outcome(game: &Game, fonts: &Fonts, input: &InputFrame) {
     let tile_h = 64.0;
     let max_hull = run.max_hull().max(1.0);
     let tiles_top: [(&str, String, Color); 3] = [
-        ("ПРОЙДЕНО", format!("{:.0} М", run.distance()), C_FROST),
+        ("ПРОЙДЕНО", distance(run.distance()), C_FROST),
         ("ВРЕМЯ В ПУТИ", fmt_time(run.time), C_SNOW),
         ("СТЫКОВКИ", format!("{}/{}", run.stations_docked,4*(run.laps+1)), C_FROST),
     ];
     let tiles_bot: [(&str, String, Color); 3] = [
         ("КОРПУС", format!("{:.0}/{:.0}", run.hull.max(0.0), max_hull), if run.hull / max_hull <= 0.35 { C_ALARM } else { C_FROST }),
         ("МОРАЛЬ", format!("{:.0}", run.morale.clamp(0.0, MORALE_MAX)), if run.morale <= 28.0 { C_ALARM } else { C_BRASS }),
-        ("РЕКОРД", format!("{:.0} М", game.best_m.max(0.0)), C_BRASS),
+        ("РЕКОРД", distance(game.best_m), C_BRASS),
     ];
     for (row_i, tiles) in [tiles_top, tiles_bot].iter().enumerate() {
         for (i, (label, value, col)) in tiles.iter().enumerate() {
@@ -1900,7 +1956,7 @@ fn draw_outcome(game: &Game, fonts: &Fonts, input: &InputFrame) {
         let is_dome = i == 4;
         let size = if is_dome { 5.0 } else { 4.0 };
         fill(sx - size, line_y - size + 1.0, size * 2.0, size * 2.0 - 2.0, if reached { accent } else { rgba(0x1A242C, 0.95) });
-        let lbl = if is_dome { "КУПОЛ".to_string() } else { format!("{}", (i + 1) * 1000) };
+        let lbl = if is_dome { "КУПОЛ".to_string() } else { format!("{} {}", (i + 1) * 4, tr("км")) };
         let lbl_col = if reached { with_a(accent, 0.95) } else { rgba(0x708896, 0.8) };
         text_center(fonts, &lbl, sx, line_y + 23.0, Face::Bold, 11.0, lbl_col);
     }
@@ -1916,11 +1972,11 @@ fn draw_outcome(game: &Game, fonts: &Fonts, input: &InputFrame) {
         fill(nr.x, nr.y, nr.w, nr.h, rgba(0x0A0E14, 0.82));
         fill(nr.x, nr.y, 2.0, nr.h, with_a(C_BRASS, pulse));
         fill(nr.x, nr.y, nr.w, 1.0, rgba(0xE29A3B, 0.22 * pulse));
-        text_center_rect(fonts, &format!("НОВЫЙ РЕКОРД ДАЛЬНОСТИ · {:.0} М", run.distance()), nr, Face::Bold, 13.0, C_BRASS);
+        text_center_rect(fonts, &crate::i18n::loc!("НОВЫЙ РЕКОРД ДАЛЬНОСТИ · {}", "NEW DISTANCE RECORD · {}", distance(run.distance())), nr, Face::Bold, 13.0, C_BRASS);
     } else {
         text_center(
             fonts,
-            &format!("ЛУЧШИЙ РЕЗУЛЬТАТ: {:.0} М · ПОБЕД ВСЕГО: {}", game.best_m.max(0.0), game.wins),
+            &crate::i18n::loc!("РЕКОРД {} · ПОБЕДЫ {}", "BEST {} · WINS {}", distance(game.best_m), game.wins),
             card.x + card.w * 0.5,
             note_y + 17.0,
             Face::Bold,
@@ -1930,7 +1986,7 @@ fn draw_outcome(game: &Game, fonts: &Fonts, input: &InputFrame) {
     }
 
     if game.book.new_badges != 0 {
-        text_center(fonts, &format!("Новые достижения в журнале   +{}",game.book.new_badges.count_ones()),
+        text_center(fonts, &crate::i18n::loc!("Новые достижения в журнале   +{}", "New logbook achievements   +{}",game.book.new_badges.count_ones()),
             270.0,673.0,Face::Bold,14.0,C_FROST);
     }
     button(

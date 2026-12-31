@@ -1,19 +1,19 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <title>FROSTLINE 09: LAST EXPRESS</title>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#050608">
 <meta name="color-scheme" content="dark">
-<meta name="description" content="FROSTLINE 09: LAST EXPRESS — 2.5D-выживание на дизельном экспрессе. 5000 метров, 5 секторов, один шанс доехать до Последнего Купола.">
+<meta name="description" content="Guide the last express through five frozen sectors to the Last Dome, 20 km away.">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="apple-mobile-web-app-title" content="FROSTLINE 09">
 <meta name="application-name" content="FROSTLINE 09">
 <meta name="format-detection" content="telephone=no">
-<meta name="screen-orientation" content="portrait">
+<meta name="application-version" content="1.2.0">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
@@ -41,14 +41,23 @@
     -webkit-touch-callout: none;
     -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
   }
-  body { position: fixed; inset: 0; }
+  body {
+    position: fixed; inset: 0;
+    width: 100dvw; height: 100dvh;
+    --top: env(safe-area-inset-top, 0px);
+    --right: env(safe-area-inset-right, 0px);
+    --bottom: env(safe-area-inset-bottom, 0px);
+    --left: env(safe-area-inset-left, 0px);
+  }
+  /* Native WebView's parent already applies the cutout and bar insets. */
+  html[data-android] body { --top: 0px; --right: 0px; --bottom: 0px; --left: 0px; }
   #glcanvas {
     position: absolute;
-    top: env(safe-area-inset-top, 0px);
-    left: env(safe-area-inset-left, 0px);
+    top: var(--top);
+    left: var(--left);
     display: block;
-    width: calc(100% - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
-    height: calc(100% - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    width: calc(100% - var(--left) - var(--right));
+    height: calc(100% - var(--top) - var(--bottom));
     background: var(--bg);
     outline: none;
     touch-action: none;
@@ -60,7 +69,8 @@
   #boot, #fatal {
     position: fixed; inset: 0; z-index: 10;
     display: flex; align-items: center; justify-content: center;
-    padding: 24px;
+    padding: calc(14px + var(--top)) calc(14px + var(--right))
+             calc(14px + var(--bottom)) calc(14px + var(--left));
     background: var(--bg);
   }
   #boot { transition: opacity .32s linear; }
@@ -108,34 +118,40 @@
   .fatal-text { margin-top: 12px; font-size: 12px; line-height: 1.55; letter-spacing: .04em; color: #D8C7C5; text-transform: none; }
   .fatal-hint { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--frame); font-size: 10px; line-height: 1.6; letter-spacing: .1em; color: var(--muted); text-transform: none; }
   .nojs { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; background: var(--bg); color: var(--snow); font-size: 14px; letter-spacing: .08em; padding: 24px; text-align: center; }
+  @media (max-height: 390px) {
+    .card { width: min(100%, 480px); padding: 14px 20px; }
+    .boot-title { margin: 8px 0 0; font-size: 30px; }
+    .boot-track { margin-top: 14px; }
+    .boot-foot { margin-top: 12px; padding-top: 8px; }
+  }
 </style>
 </head>
 <body>
-<canvas id="glcanvas" tabindex="0" aria-label="FROSTLINE 09: LAST EXPRESS — игровое поле"></canvas>
+<canvas id="glcanvas" tabindex="0" aria-label="FROSTLINE 09: LAST EXPRESS"></canvas>
 
 <div id="boot" role="status" aria-live="polite">
   <div class="card">
     <span class="tick tl"></span><span class="tick tr"></span><span class="tick bl"></span><span class="tick br"></span>
-    <div class="boot-kicker">Дизель-экспресс · рейс 09</div>
+    <div class="boot-kicker">Polar express · service 09</div>
     <div class="boot-title">FROSTLINE 09</div>
     <div class="rule"></div>
     <div class="boot-sub">Last Express</div>
     <div class="boot-track"><div class="boot-bar"></div></div>
-    <div class="boot-status" id="bootStatus">Загрузка состава · 5000 м до Купола</div>
-    <div class="boot-foot">5 секторов · 4 станции · один шанс</div>
+    <div class="boot-status" id="bootStatus">Loading train · 20 km to the Dome</div>
+    <div class="boot-foot">5 sectors · 4 stations · one chance</div>
   </div>
 </div>
 
 <div id="fatal" hidden role="alert">
   <div class="card fatal-card">
     <span class="tick tl"></span><span class="tick tr"></span><span class="tick bl"></span><span class="tick br"></span>
-    <div class="fatal-title">Сбой загрузки</div>
-    <div class="fatal-text" id="fatalText">Не удалось запустить WebAssembly-модуль игры.</div>
-    <div class="fatal-hint">Открой страницу по HTTP(S), обнови её и убедись, что браузер поддерживает WebGL и WebAssembly. Файл frostline09.wasm должен лежать рядом с index.html.</div>
+    <div class="fatal-title">Unable to start</div>
+    <div class="fatal-text" id="fatalText">The game module could not start.</div>
+    <div class="fatal-hint">Reload the game and check WebGL and WebAssembly support.</div>
   </div>
 </div>
 
-<noscript><div class="nojs">Для запуска FROSTLINE 09 включите JavaScript.</div></noscript>
+<noscript><div class="nojs">Please enable JavaScript to play FROSTLINE 09. Включите JavaScript для запуска игры.</div></noscript>
 
 <!--
   Порядок скриптов важен:
@@ -153,6 +169,39 @@
   // Бандл внутри strict-IIFE присваивает глобальную register_plugin без объявления
   // (env.js_* для audio/quad_net). Объявляем её заранее, иначе ReferenceError.
   var register_plugin;
+  const deviceRussian = window.FrostlineAndroid && typeof FrostlineAndroid.isRussian === "function"
+    ? FrostlineAndroid.isRussian()
+    : /^ru(?:-|$)/i.test(navigator.language || "");
+  if (window.FrostlineAndroid) document.documentElement.dataset.android = "";
+  let isRussian = deviceRussian;
+  try {
+    const choice = localStorage.getItem("frostline.lang");
+    if (choice === "ru" || choice === "en") isRussian = choice === "ru";
+  } catch (_) { /* Private browsing may restrict local storage. */ }
+  function localized(ru, en) { return isRussian ? ru : en; }
+  function setShellLanguage(ru) {
+    isRussian = !!ru;
+    document.documentElement.lang = isRussian ? "ru" : "en";
+    document.querySelector('meta[name="description"]').content = localized(
+      "Проведи последний экспресс через пять заснеженных секторов. До Последнего Купола 20 км.",
+      "Guide the last express through five frozen sectors to the Last Dome, 20 km away.");
+    document.getElementById("glcanvas").setAttribute("aria-label",
+      "FROSTLINE 09: LAST EXPRESS — " + localized("игровое поле", "game screen"));
+    const phrases = [
+      [".boot-kicker", "Полярный экспресс · рейс 09", "Polar express · service 09"],
+      ["#bootStatus", "Загрузка состава · 20 км до Купола", "Loading train · 20 km to the Dome"],
+      [".boot-foot", "5 секторов · 4 станции · один шанс", "5 sectors · 4 stations · one chance"],
+      [".fatal-title", "Сбой загрузки", "Unable to start"],
+      ["#fatalText", "Не удалось запустить игру.", "The game module could not start."],
+      [".fatal-hint", "Перезапусти игру и проверь поддержку WebGL и WebAssembly.",
+        "Reload the game and check WebGL and WebAssembly support."]
+    ];
+    for (const [selector, rus, eng] of phrases) {
+      const element = document.querySelector(selector);
+      if (element) element.textContent = localized(rus, eng);
+    }
+  }
+  setShellLanguage(isRussian);
 </script>
 <script src="mq_js_bundle.js"></script>
 <script src="sapp_jsutils.js"></script>
@@ -165,7 +214,6 @@
   var boot = document.getElementById("boot");
   var fatal = document.getElementById("fatal");
   var fatalText = document.getElementById("fatalText");
-  var bootStatus = document.getElementById("bootStatus");
   var failed = false;
   var gameStarted = false;
 
@@ -217,6 +265,9 @@
   let pending = 0;
   function pauseTrip() {
     pending |= 1;
+    releaseTouches();
+  }
+  function releaseTouches() {
     // Некоторые WebView не присылают touchend после ухода приложения в фон.
     if (window.wasm_exports && window.wasm_exports.touch) {
       for (const id of activeTouches) {
@@ -263,13 +314,13 @@
     var first = arguments.length ? String(arguments[0]) : "";
     if (/^\[frostline\]/.test(first)) return;
     if (/wasm|instantiat|compile/i.test(first)) {
-      showFatal("Не удалось загрузить frostline09.wasm. Проверь, что файл собран и лежит рядом с index.html.");
+      showFatal(localized("Не удалось загрузить frostline09.wasm.", "Could not load frostline09.wasm."));
     }
   };
 
   window.addEventListener("error", function (e) {
     if (e && e.filename && /frostline09\.wasm/.test(String(e.filename))) {
-      showFatal("Ошибка WebAssembly-модуля frostline09.wasm.");
+      showFatal(localized("Ошибка WebAssembly-модуля frostline09.wasm.", "The game encountered a WebAssembly error."));
     }
   });
 
@@ -297,17 +348,25 @@
   }
 
   window.addEventListener("frostline:unhandled", function () {
-    showFatal("Игра аварийно завершилась при запуске.");
+    showFatal(localized("Игра аварийно завершилась при запуске.", "The game stopped during startup."));
   });
 
   if (typeof load !== "function") {
-    showFatal("Не найден загрузчик mq_js_bundle.js. Проверь целостность файлов web/.");
+    showFatal(localized("Не найден загрузчик mq_js_bundle.js.", "The game loader mq_js_bundle.js is missing."));
     return;
   }
 
   // Мост для сообщений о паниках из wasm (см. install_wasm_panic_hook в src/main.rs).
   if (window.importObject && window.importObject.env) {
     const env = window.importObject.env;
+    env.fl_is_ru = () => Number(deviceRussian);
+    env.fl_set_ru = value => {
+      setShellLanguage(value);
+      try {
+        const lang = document.documentElement.lang;
+        if (localStorage.getItem("frostline.lang") !== lang) localStorage.setItem("frostline.lang", lang);
+      } catch (_) { /* Keep the selection in memory if storage is unavailable. */ }
+    };
     env.fl_mobile_events = function (menu) {
       window.frostlineAtMenu = !!menu;
       const events = pending;
@@ -342,7 +401,7 @@
         var text = new TextDecoder("utf-8").decode(new Uint8Array(wasm_memory.buffer, ptr, len));
         console.error("[frostline] " + text);
       } catch (err) {
-        console.error("[frostline] panic (не удалось прочитать сообщение)", err);
+        console.error("[frostline] panic", err);
       }
     };
   }
@@ -350,7 +409,7 @@
   try {
     load("frostline09.wasm");
   } catch (err) {
-    showFatal("Не удалось запустить загрузку frostline09.wasm: " + (err && err.message ? err.message : err));
+    showFatal(localized("Не удалось загрузить frostline09.wasm. ", "Could not load frostline09.wasm. ") + (err && err.message ? err.message : err));
     return;
   }
 
@@ -360,14 +419,14 @@
       clearInterval(poll);
     } else if (Date.now() - startedAt > 25000) {
       clearInterval(poll);
-      showFatal("Загрузка занимает слишком много времени. Проверь соединение и наличие frostline09.wasm рядом с index.html.");
+      showFatal(localized("Загрузка занимает слишком много времени.", "Loading the game is taking too long."));
     }
   }, 50);
 
   // --- PWA: service worker и установка на домашний экран ---
   if (location.hostname !== "appassets.androidplatform.net" && "serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
     window.addEventListener("load", function () {
-      navigator.serviceWorker.register("sw.js").catch(function (err) {
+      navigator.serviceWorker.register("sw.js", {updateViaCache: "none"}).catch(function (err) {
         nativeError.call(console, "SW register failed:", err);
       });
     });
@@ -377,9 +436,31 @@
   window.addEventListener("dragover", stop);
   window.addEventListener("drop", stop);
 
-  // При изменении размеров окна/повороте экрана возвращаем фокус игре.
-  window.addEventListener("resize", function () { setTimeout(focusGame, 60); });
-  window.addEventListener("orientationchange", function () { setTimeout(focusGame, 250); });
+  // Miniquad listens to window.resize. Insets and browser bars may change
+  // the canvas independently, or settle a frame after a device rotation.
+  let queued = false;
+  let landscape = canvas.clientWidth > canvas.clientHeight;
+  function syncViewport() {
+    queued = false;
+    if (!canvas.clientWidth || !canvas.clientHeight || !window.wasm_exports) return;
+    const wide = canvas.clientWidth > canvas.clientHeight;
+    if (wide !== landscape) {
+      releaseTouches();
+      landscape = wide;
+    }
+    resize(canvas, window.wasm_exports.resize);
+  }
+  function scheduleViewport() {
+    if (!queued) {
+      queued = true;
+      requestAnimationFrame(syncViewport);
+    }
+  }
+  if (window.ResizeObserver) new ResizeObserver(scheduleViewport).observe(canvas);
+  if (window.visualViewport) window.visualViewport.addEventListener("resize", scheduleViewport);
+  window.addEventListener("resize", scheduleViewport);
+  window.addEventListener("orientationchange", scheduleViewport);
+  document.addEventListener("fullscreenchange", scheduleViewport);
 })();
 </script>
 </body>
