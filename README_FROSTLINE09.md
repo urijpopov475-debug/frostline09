@@ -186,3 +186,7 @@ icon-192.png / icon-512.png / apple-touch-icon.png
   `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make_icons.ps1`.
 - **Скрипты `scripts\*.ps1`** сохранены в UTF-8 с BOM, чтобы Windows PowerShell 5.1
   корректно читал кириллицу.
+
+## Пакет на GitHub
+
+Для подготовки загрузок создай черновик релиза с тегом из версии `Cargo.toml`, например `v1.2.0`. Из ветки `main` запусти **Actions → Package release draft → Run workflow**. Задача возьмёт уже готовые сборки из репозитория, добавит сцену, ролик, обложку, полный архив из того же коммита и файл SHA256SUMS.txt. Публикация остаётся ручной.

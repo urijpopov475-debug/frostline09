@@ -1,0 +1,31 @@
+name: Package release draft
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: frostline-release
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Attach the complete archive and individual files to the current draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          tag="v$version"
+          test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true
+          out=$(mktemp -d)
+          git archive --format=zip --prefix="Frostline09-$version/" \
+            -o "$out/Frostline09-$version-Full.zip" "$GITHUB_SHA"
+          cp dist/frostline09-debug.apk dist/Frostline09_Setup.exe dist/frostline09-web.zip \
+             dist/Frostline09-Crossing.{png,mp4} blender/Frostline09.blend "$out/"
+          (cd "$out" && sha256sum * > SHA256SUMS.txt && unzip -tq "Frostline09-$version-Full.zip")
+          gh release upload "$tag" "$out"/*
