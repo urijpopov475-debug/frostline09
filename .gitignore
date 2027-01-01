@@ -8,3 +8,7 @@
 .vs/
 .idea/
 .vscode/
+/blender/__pycache__/
+/blender/frames/
+/blender/*.blend[0-9]*
+/blender/check*.png
